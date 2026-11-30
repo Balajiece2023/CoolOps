@@ -6,6 +6,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' as ll;
 import 'package:intl/intl.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/network/api_client.dart';
 import '../providers/app_providers.dart';
 import 'technician_live_tracking_screen.dart';
 
@@ -300,7 +301,7 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
   void _showAdminClockOutDialog(Map<String, dynamic> tech) {
     final user = tech['user'] ?? {};
     final techName = user['name'] ?? tech['technicianName'] ?? 'Technician';
-    final techId = (tech['id'] ?? tech['technicianId'] ?? '').toString();
+    final techId = (tech['id'] ?? tech['technicianId'] ?? user['id'] ?? '').toString();
 
     DateTime selectedClockOutTime = DateTime.now();
     bool useCustomTime = false;
@@ -518,7 +519,7 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                     if (ctx.mounted) {
                       ScaffoldMessenger.of(ctx).showSnackBar(
                         SnackBar(
-                          content: Text('Clock-out failed: $e'),
+                          content: Text('Clock-out failed: ${ApiClient.formatErrorMessage(e)}'),
                           backgroundColor: Colors.red,
                         ),
                       );

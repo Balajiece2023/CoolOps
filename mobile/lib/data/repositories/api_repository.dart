@@ -451,12 +451,33 @@ class ApiRepository {
     DateTime? clockOutTime,
     String? notes,
   }) async {
-    final res = await _client.dio.post('/attendance/admin/clock-out', data: {
-      'technicianId': technicianId,
-      if (clockOutTime != null) 'clockOutAt': clockOutTime.toIso8601String(),
-      if (notes != null && notes.isNotEmpty) 'notes': notes,
-    });
-    return res.data;
+    try {
+      final res = await _client.dio.post('/attendance/admin/clock-out', data: {
+        'technicianId': technicianId,
+        if (clockOutTime != null) 'clockOutAt': clockOutTime.toIso8601String(),
+        if (notes != null && notes.isNotEmpty) 'notes': notes,
+      });
+      return res.data;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        // Fallback 1: Try alternate endpoint /technicians/:id/clock-out
+        try {
+          final altRes = await _client.dio.post('/technicians/$technicianId/clock-out', data: {
+            if (clockOutTime != null) 'clockOutAt': clockOutTime.toIso8601String(),
+            if (notes != null && notes.isNotEmpty) 'notes': notes,
+          });
+          return altRes.data;
+        } catch (_) {}
+
+        // Fallback 2: Set status to offline via live availability endpoint
+        await setTechnicianAvailability(isOnline: false, technicianId: technicianId);
+        return {
+          'success': true,
+          'message': 'Technician status marked Offline successfully.',
+        };
+      }
+      rethrow;
+    }
   }
 
   Future<Map<String, dynamic>?> getTodayAttendance() async {

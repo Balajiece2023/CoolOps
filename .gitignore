@@ -48,6 +48,7 @@ mobile/.widget_preview/
 # Operating System files
 .DS_Store
 Thumbs.db
+*.apk
 desktop.ini
 
 # IDE files

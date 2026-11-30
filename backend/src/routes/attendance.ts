@@ -187,8 +187,13 @@ attendanceRouter.post('/admin/clock-out', authorize(Role.ADMIN, Role.BOOKING_STA
   const { technicianId, clockOutAt, notes } = parseResult.data;
 
   try {
-    const tech = await prisma.technician.findUnique({
-      where: { id: technicianId },
+    const tech = await prisma.technician.findFirst({
+      where: {
+        OR: [
+          { id: technicianId },
+          { userId: technicianId }
+        ]
+      },
       include: {
         user: { select: { id: true, name: true, phone: true, email: true } }
       }
@@ -201,10 +206,12 @@ attendanceRouter.post('/admin/clock-out', authorize(Role.ADMIN, Role.BOOKING_STA
       });
     }
 
+    const realTechId = tech.id;
+
     // Find active unclosed attendance sessions for this technician
     const activeSessions = await prisma.technicianAttendance.findMany({
       where: {
-        technicianId,
+        technicianId: realTechId,
         clockOutAt: null
       },
       orderBy: { clockInAt: 'desc' }
@@ -229,7 +236,7 @@ attendanceRouter.post('/admin/clock-out', authorize(Role.ADMIN, Role.BOOKING_STA
     if (activeSessions.length === 0) {
       // No active session found; ensure technician status is marked offline
       await prisma.technician.update({
-        where: { id: technicianId },
+        where: { id: realTechId },
         data: {
           isOnline: false,
           isAvailable: false
@@ -290,7 +297,7 @@ attendanceRouter.post('/admin/clock-out', authorize(Role.ADMIN, Role.BOOKING_STA
 
       // Mark technician as offline and unavailable
       await tx.technician.update({
-        where: { id: technicianId },
+        where: { id: realTechId },
         data: {
           isOnline: false,
           isAvailable: false
@@ -308,7 +315,7 @@ attendanceRouter.post('/admin/clock-out', authorize(Role.ADMIN, Role.BOOKING_STA
           entityType: 'TechnicianAttendance',
           entityId: latestActive.id,
           newValues: {
-            technicianId,
+            technicianId: realTechId,
             technicianName: tech.user.name,
             clockOutAt: clockOutTime.toISOString(),
             totalMinutes,

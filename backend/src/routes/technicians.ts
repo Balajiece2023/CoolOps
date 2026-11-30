@@ -274,8 +274,13 @@ techniciansRouter.post('/:id/clock-out', authorize(Role.ADMIN, Role.BOOKING_STAF
   const { clockOutAt, notes } = req.body;
 
   try {
-    const tech = await prisma.technician.findUnique({
-      where: { id },
+    const tech = await prisma.technician.findFirst({
+      where: {
+        OR: [
+          { id },
+          { userId: id }
+        ]
+      },
       include: { user: { select: { name: true, phone: true } } }
     });
 
@@ -283,8 +288,10 @@ techniciansRouter.post('/:id/clock-out', authorize(Role.ADMIN, Role.BOOKING_STAF
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Technician not found' } });
     }
 
+    const realTechId = tech.id;
+
     const activeSessions = await prisma.technicianAttendance.findMany({
-      where: { technicianId: id, clockOutAt: null },
+      where: { technicianId: realTechId, clockOutAt: null },
       orderBy: { clockInAt: 'desc' }
     });
 
@@ -299,7 +306,7 @@ techniciansRouter.post('/:id/clock-out', authorize(Role.ADMIN, Role.BOOKING_STAF
 
     if (activeSessions.length === 0) {
       await prisma.technician.update({
-        where: { id },
+        where: { id: realTechId },
         data: { isOnline: false, isAvailable: false }
       });
       return res.json({
@@ -341,7 +348,7 @@ techniciansRouter.post('/:id/clock-out', authorize(Role.ADMIN, Role.BOOKING_STAF
       }
 
       await tx.technician.update({
-        where: { id },
+        where: { id: realTechId },
         data: { isOnline: false, isAvailable: false }
       });
 
