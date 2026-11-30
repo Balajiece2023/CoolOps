@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'dart:math' as math;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -335,17 +336,22 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
       } catch (_) {}
     }
 
-    // Default clock-out timestamp
-    DateTime standardShiftEnd = shiftClockIn.add(const Duration(hours: 8));
-    if (standardShiftEnd.isAfter(DateTime.now())) {
-      standardShiftEnd = DateTime.now();
-    }
+    final List<Map<String, dynamic>> presetOptions = [
+      {'hours': 8, 'label': '8h Shift', 'sub': DateFormat('hh:mm a').format(shiftClockIn.add(const Duration(hours: 8))), 'time': shiftClockIn.add(const Duration(hours: 8))},
+      {'hours': 9, 'label': '9h (1h OT)', 'sub': DateFormat('hh:mm a').format(shiftClockIn.add(const Duration(hours: 9))), 'time': shiftClockIn.add(const Duration(hours: 9))},
+      {'hours': 10, 'label': '10h (2h OT)', 'sub': DateFormat('hh:mm a').format(shiftClockIn.add(const Duration(hours: 10))), 'time': shiftClockIn.add(const Duration(hours: 10))},
+      {'hours': 11, 'label': '11h (3h OT)', 'sub': DateFormat('hh:mm a').format(shiftClockIn.add(const Duration(hours: 11))), 'time': shiftClockIn.add(const Duration(hours: 11))},
+      {'hours': 12, 'label': '12h Full', 'sub': DateFormat('hh:mm a').format(shiftClockIn.add(const Duration(hours: 12))), 'time': shiftClockIn.add(const Duration(hours: 12))},
+    ];
 
-    // 0: Standard/Now, 1: Custom Time
-    int timeOption = 0;
-    DateTime selectedClockOutTime = isOverdueShift ? standardShiftEnd : DateTime.now();
+    int selectedPreset = isOverdueShift ? 0 : -1; // -1 for custom/now, 0..4 for presets
+    bool isNowSelected = !isOverdueShift;
+    DateTime selectedClockOutTime = isOverdueShift
+        ? shiftClockIn.add(const Duration(hours: 8))
+        : DateTime.now();
+
     final notesCtrl = TextEditingController(
-      text: isOverdueShift ? 'Technician forgot to clock out (shift completed)' : 'Technician shift ended by Admin',
+      text: isOverdueShift ? 'Shift closed by Admin' : 'Technician shift ended by Admin',
     );
 
     showDialog(
@@ -353,6 +359,10 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           final isDark = Theme.of(ctx).brightness == Brightness.dark;
+
+          final durMinsTotal = math.max(1, selectedClockOutTime.difference(shiftClockIn).inMinutes);
+          final durHoursDisplay = durMinsTotal ~/ 60;
+          final durRemainingMinsDisplay = durMinsTotal % 60;
 
           return AlertDialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -372,7 +382,7 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'Admin Clock Out',
+                        'Admin Clock Out & Shift Hours',
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                       ),
                       Text(
@@ -389,175 +399,170 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (isOverdueShift) ...[
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF332A00) : const Color(0xFFFEFCE8),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Colors.amber.shade600.withOpacity(0.4)),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(Icons.history_toggle_off_rounded, color: Colors.amber.shade800, size: 20),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Unclosed Past Shift Detected',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                    color: isDark ? Colors.amber.shade200 : Colors.amber.shade900,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Shift started on ${DateFormat('EEE, dd MMM at hh:mm a').format(shiftClockIn)}. Technician forgot to clock out.',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF78350F),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                  ],
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF1E293B) : const Color(0xFFFEF2F2),
+                      color: isDark ? const Color(0xFF332A00) : const Color(0xFFFEFCE8),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.redAccent.withOpacity(0.2)),
+                      border: Border.all(color: Colors.amber.shade600.withOpacity(0.4)),
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Icon(Icons.info_outline, color: Colors.redAccent, size: 18),
+                        Icon(Icons.history_toggle_off_rounded, color: Colors.amber.shade800, size: 20),
                         const SizedBox(width: 8),
                         Expanded(
-                          child: Text(
-                            'Clocking out will stop tracking, finalize logged hours across Roster, Live Radar, and Timesheets, and set $techName to Offline.',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF991B1B),
-                            ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Shift Clock-In: ${DateFormat('EEE, dd MMM at hh:mm a').format(shiftClockIn)}',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: isDark ? Colors.amber.shade200 : Colors.amber.shade900,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Select exact working hours below (8h, 9h, 10h overtime, or custom time). No auto-capping is applied.',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF78350F),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(height: 16),
-                  const Text('Clock Out Time', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  const Text('Select Working Hours / Shift End:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      ChoiceChip(
-                        label: Text(
-                          isOverdueShift
-                              ? 'Standard 8h Shift (${DateFormat('hh:mm a').format(standardShiftEnd)})'
-                              : 'Now (${DateFormat('hh:mm a').format(DateTime.now())})',
-                        ),
-                        selected: timeOption == 0,
-                        selectedColor: AppTheme.primaryBlue.withOpacity(0.15),
-                        onSelected: (val) {
-                          if (val) {
-                            setDialogState(() {
-                              timeOption = 0;
-                              selectedClockOutTime = isOverdueShift ? standardShiftEnd : DateTime.now();
-                            });
-                          }
-                        },
-                      ),
-                      ChoiceChip(
-                        label: Text(
-                          isOverdueShift
-                              ? 'Custom Time (${DateFormat('dd MMM').format(shiftClockIn)})'
-                              : 'Custom Time',
-                        ),
-                        selected: timeOption == 1,
-                        selectedColor: AppTheme.primaryBlue.withOpacity(0.15),
-                        onSelected: (val) async {
-                          if (val) {
-                            final pickedTime = await showTimePicker(
-                              context: ctx,
-                              initialTime: TimeOfDay.fromDateTime(selectedClockOutTime),
-                            );
-                            if (pickedTime != null) {
+                      if (!isOverdueShift)
+                        ChoiceChip(
+                          label: Text('Now (${DateFormat('hh:mm a').format(DateTime.now())})'),
+                          selected: isNowSelected && selectedPreset == -1,
+                          selectedColor: AppTheme.primaryBlue.withOpacity(0.15),
+                          onSelected: (val) {
+                            if (val) {
                               setDialogState(() {
-                                timeOption = 1;
-                                selectedClockOutTime = DateTime(
-                                  shiftClockIn.year,
-                                  shiftClockIn.month,
-                                  shiftClockIn.day,
-                                  pickedTime.hour,
-                                  pickedTime.minute,
-                                );
+                                isNowSelected = true;
+                                selectedPreset = -1;
+                                selectedClockOutTime = DateTime.now();
                               });
                             }
+                          },
+                        ),
+                      ...List.generate(presetOptions.length, (idx) {
+                        final p = presetOptions[idx];
+                        final bool isSelected = selectedPreset == idx;
+                        return ChoiceChip(
+                          label: Text('${p['label']} (${p['sub']})'),
+                          selected: isSelected,
+                          selectedColor: AppTheme.primaryBlue.withOpacity(0.15),
+                          onSelected: (val) {
+                            if (val) {
+                              setDialogState(() {
+                                selectedPreset = idx;
+                                isNowSelected = false;
+                                selectedClockOutTime = p['time'] as DateTime;
+                              });
+                            }
+                          },
+                        );
+                      }),
+                      ChoiceChip(
+                        label: Text(
+                          selectedPreset == -2
+                              ? 'Custom: ${DateFormat('hh:mm a').format(selectedClockOutTime)}'
+                              : 'Custom Overtime / Exact Time',
+                        ),
+                        selected: selectedPreset == -2,
+                        selectedColor: AppTheme.primaryBlue.withOpacity(0.15),
+                        onSelected: (val) async {
+                          final pickedTime = await showTimePicker(
+                            context: ctx,
+                            initialTime: TimeOfDay.fromDateTime(selectedClockOutTime),
+                          );
+                          if (pickedTime != null) {
+                            setDialogState(() {
+                              selectedPreset = -2;
+                              isNowSelected = false;
+                              selectedClockOutTime = DateTime(
+                                shiftClockIn.year,
+                                shiftClockIn.month,
+                                shiftClockIn.day,
+                                pickedTime.hour,
+                                pickedTime.minute,
+                              );
+                            });
                           }
                         },
                       ),
                     ],
                   ),
-                  if (timeOption == 1) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.access_time, size: 16, color: AppTheme.primaryBlue),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Selected: ${DateFormat('dd MMM, hh:mm a').format(selectedClockOutTime)}',
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
-                          ),
-                          const Spacer(),
-                          TextButton(
-                            onPressed: () async {
-                              final pickedTime = await showTimePicker(
-                                context: ctx,
-                                initialTime: TimeOfDay.fromDateTime(selectedClockOutTime),
-                              );
-                              if (pickedTime != null) {
-                                setDialogState(() {
-                                  selectedClockOutTime = DateTime(
-                                    shiftClockIn.year,
-                                    shiftClockIn.month,
-                                    shiftClockIn.day,
-                                    pickedTime.hour,
-                                    pickedTime.minute,
-                                  );
-                                });
-                              }
-                            },
-                            child: const Text('Change', style: TextStyle(fontSize: 12)),
-                          ),
-                        ],
-                      ),
+                  const SizedBox(height: 14),
+
+                  // Interactive Duration Display Box
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF0F172A) : const Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppTheme.primaryBlue.withOpacity(0.3)),
                     ),
-                  ],
-                  const SizedBox(height: 16),
-                  const Text('Admin Note / Reason', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Row(
+                              children: [
+                                Icon(Icons.timer_outlined, size: 16, color: AppTheme.primaryBlue),
+                                SizedBox(width: 6),
+                                Text('Calculated Work Hours:', style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+                              ],
+                            ),
+                            Text(
+                              '$durHoursDisplay hrs ${durRemainingMinsDisplay > 0 ? "$durRemainingMinsDisplay mins" : ""}',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppTheme.primaryBlue),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Row(
+                              children: [
+                                Icon(Icons.logout, size: 14, color: Colors.redAccent),
+                                SizedBox(width: 6),
+                                Text('Clock-Out Stamp:', style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+                              ],
+                            ),
+                            Text(
+                              DateFormat('EEE, dd MMM – hh:mm a').format(selectedClockOutTime),
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text('Admin Note (Optional):', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                   const SizedBox(height: 6),
                   TextField(
                     controller: notesCtrl,
                     maxLines: 2,
                     decoration: InputDecoration(
-                      hintText: 'e.g. Technician forgot to clock out',
+                      hintText: 'e.g. Worked overtime on AC compressor installation',
                       filled: true,
                       fillColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF8FAFC),
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
@@ -579,8 +584,11 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 ),
-                icon: const Icon(Icons.logout_rounded, size: 18),
-                label: const Text('Confirm Clock Out', style: TextStyle(fontWeight: FontWeight.bold)),
+                icon: const Icon(Icons.check_circle_outline, size: 18),
+                label: Text(
+                  'Confirm & Close Shift ($durHoursDisplay h ${durRemainingMinsDisplay > 0 ? "$durRemainingMinsDisplay m" : ""})',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
                 onPressed: () async {
                   try {
                     final res = await ref.read(apiRepositoryProvider).adminClockOutTechnician(
@@ -1670,6 +1678,9 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
               techForDialog['activeSession'] = activeSession;
               techForDialog['date'] = techRecord['date'];
 
+              final bool isPendingClockOut = activeSession != null &&
+                  (techRecord['isPendingClockOut'] == true || activeSession['isPendingClockOut'] == true);
+
               return Card(
                 margin: const EdgeInsets.only(bottom: 12),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -1726,16 +1737,26 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                             decoration: BoxDecoration(
-                              color: isWorkingNow ? const Color(0xFFDCFCE7) : const Color(0xFFF1F5F9),
+                              color: isWorkingNow
+                                  ? (isPendingClockOut ? const Color(0xFFFEF3C7) : const Color(0xFFDCFCE7))
+                                  : const Color(0xFFF1F5F9),
                               borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: isWorkingNow ? const Color(0xFFBBF7D0) : const Color(0xFFE2E8F0)),
+                              border: Border.all(
+                                color: isWorkingNow
+                                    ? (isPendingClockOut ? Colors.amber.shade400 : const Color(0xFFBBF7D0))
+                                    : const Color(0xFFE2E8F0),
+                              ),
                             ),
                             child: Text(
-                              isWorkingNow ? '🟢 ACTIVE (GPS ON)' : 'COMPLETED',
+                              isWorkingNow
+                                  ? (isPendingClockOut ? '⚠️ CLOCK-OUT PENDING' : '🟢 ACTIVE (GPS ON)')
+                                  : 'COMPLETED',
                               style: TextStyle(
                                 fontSize: 10,
                                 fontWeight: FontWeight.bold,
-                                color: isWorkingNow ? const Color(0xFF15803D) : const Color(0xFF64748B),
+                                color: isWorkingNow
+                                    ? (isPendingClockOut ? Colors.amber.shade900 : const Color(0xFF15803D))
+                                    : const Color(0xFF64748B),
                               ),
                             ),
                           ),
@@ -1768,15 +1789,21 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                       if (isWorkingNow) ...[
                         SizedBox(
                           width: double.infinity,
-                          child: OutlinedButton.icon(
-                            style: OutlinedButton.styleFrom(
-                              side: const BorderSide(color: Colors.redAccent),
-                              foregroundColor: Colors.redAccent,
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: isPendingClockOut ? Colors.orange.shade800 : Colors.redAccent,
+                              foregroundColor: Colors.white,
+                              elevation: 0,
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              padding: const EdgeInsets.symmetric(vertical: 9),
                             ),
-                            icon: const Icon(Icons.logout_rounded, color: Colors.redAccent, size: 16),
-                            label: const Text('Admin Clock Out (End Active Shift)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                            icon: const Icon(Icons.logout_rounded, color: Colors.white, size: 16),
+                            label: Text(
+                              isPendingClockOut
+                                  ? 'Admin Clock Out (Select Working Hours)'
+                                  : 'Admin Clock Out (End Active Shift)',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                            ),
                             onPressed: () => _showAdminClockOutDialog(techForDialog),
                           ),
                         ),
@@ -1789,9 +1816,12 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                         const SizedBox(height: 6),
                         ...sessions.map((s) {
                           final inTime = _formatIsoTime(s['clockInAt']);
-                          final outTime = _formatIsoTime(s['clockOutAt']);
+                          final bool isItemPending = s['clockOutAt'] == null && (s['isPendingClockOut'] == true || isPendingClockOut);
+                          final outTime = isItemPending ? 'Pending Clock-Out' : _formatIsoTime(s['clockOutAt']);
                           final mins = (s['totalMinutes'] ?? s['durationMinutes']) as num? ?? 0;
-                          final shiftDur = s['clockOutAt'] == null ? 'In Progress' : '${(mins / 60).floor()}h ${mins.toInt() % 60}m';
+                          final shiftDur = s['clockOutAt'] == null
+                              ? (isItemPending ? 'Pending Clock-Out' : 'In Progress')
+                              : '${(mins / 60).floor()}h ${mins.toInt() % 60}m';
                           final lat = s['clockInLatitude'] as num?;
                           final lng = s['clockInLongitude'] as num?;
 

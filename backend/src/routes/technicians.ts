@@ -258,22 +258,22 @@ techniciansRouter.patch('/availability', async (req: Request, res: Response) => 
       });
     }
 
-    // When marking offline, guarantee that active attendance sessions are also closed so Roster, Radar & Timesheets stay in sync
+    // When marking offline via availability toggle, close today's active session if currently running
     if (body.isOnline === false) {
       try {
+        const today = new Date();
+        today.setUTCHours(0, 0, 0, 0);
         const openSessions = await prisma.technicianAttendance.findMany({
-          where: { technicianId: techId, clockOutAt: null }
+          where: { technicianId: techId, clockOutAt: null, date: { gte: today } }
         });
         for (const s of openSessions) {
           const inTime = new Date(s.clockInAt).getTime();
-          const diffMins = Math.round((Date.now() - inTime) / (1000 * 60));
-          const cappedMins = diffMins > 720 ? 480 : Math.max(1, diffMins);
-          const outTime = diffMins > 720 ? new Date(inTime + 480 * 60 * 1000) : new Date();
+          const diffMins = Math.max(1, Math.round((Date.now() - inTime) / (1000 * 60)));
           await prisma.technicianAttendance.update({
             where: { id: s.id },
             data: {
-              clockOutAt: outTime,
-              totalMinutes: cappedMins,
+              clockOutAt: new Date(),
+              totalMinutes: diffMins,
               notes: s.notes ? `${s.notes}; (Closed on status offline)` : '(Closed on status offline)'
             }
           });
@@ -341,20 +341,9 @@ techniciansRouter.post('/:id/clock-out', authorize(Role.ADMIN, Role.BOOKING_STAF
 
     const latestActive = activeSessions[0];
     const inTime = new Date(latestActive.clockInAt).getTime();
-    let diffMs = Math.max(0, clockOutTime.getTime() - inTime);
-    let totalMinutes = Math.max(1, Math.round(diffMs / (1000 * 60)));
-    let effectiveClockOutAt = clockOutTime;
-
-    const shiftAgeHours = (Date.now() - inTime) / (1000 * 60 * 60);
-    if (!clockOutAt) {
-      if (shiftAgeHours > 12) {
-        totalMinutes = 480;
-        effectiveClockOutAt = new Date(inTime + 480 * 60 * 1000);
-      } else if (totalMinutes > 720) {
-        totalMinutes = 480;
-        effectiveClockOutAt = new Date(inTime + 480 * 60 * 1000);
-      }
-    }
+    const diffMs = Math.max(0, clockOutTime.getTime() - inTime);
+    const totalMinutes = Math.max(1, Math.round(diffMs / (1000 * 60)));
+    const effectiveClockOutAt = clockOutTime;
 
     const updatedNotes = latestActive.notes
       ? `${latestActive.notes}; [Admin Clock-Out by ${adminName}]: ${reasonText}`

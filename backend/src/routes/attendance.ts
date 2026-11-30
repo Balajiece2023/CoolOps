@@ -264,28 +264,16 @@ attendanceRouter.post('/admin/clock-out', authorize(Role.ADMIN, Role.BOOKING_STA
       });
     }
 
-    let diffMs = clockOutTime.getTime() - inTime;
-    let totalMinutes = Math.max(1, Math.round(diffMs / (1000 * 60)));
-    let effectiveClockOut = clockOutTime;
-
-    // Auto-cap long or forgotten shifts (e.g. from previous days or exceeding 12 hours) when no explicit custom clockOutAt provided
-    const shiftAgeHours = (Date.now() - inTime) / (1000 * 60 * 60);
-    if (!clockOutAt) {
-      if (shiftAgeHours > 12) {
-        totalMinutes = 480; // Standard 8h shift cap
-        effectiveClockOut = new Date(inTime + 480 * 60 * 1000);
-      } else if (totalMinutes > 720) {
-        totalMinutes = 480;
-        effectiveClockOut = new Date(inTime + 480 * 60 * 1000);
-      }
-    }
+    const diffMs = clockOutTime.getTime() - inTime;
+    const totalMinutes = Math.max(1, Math.round(diffMs / (1000 * 60)));
+    const effectiveClockOut = clockOutTime;
 
     const updatedNotes = latestActive.notes
       ? `${latestActive.notes}; [Admin Clock-Out by ${adminName}]: ${reasonText}`
       : `[Admin Clock-Out by ${adminName}]: ${reasonText}`;
 
     const attendance = await prisma.$transaction(async (tx) => {
-      // Close latest active session
+      // Close latest active session with exact admin-chosen time and duration (no auto-cut)
       const record = await tx.technicianAttendance.update({
         where: { id: latestActive.id },
         data: {
@@ -299,14 +287,13 @@ attendanceRouter.post('/admin/clock-out', authorize(Role.ADMIN, Role.BOOKING_STA
       for (let i = 1; i < activeSessions.length; i++) {
         const older = activeSessions[i];
         const olderInTime = new Date(older.clockInAt).getTime();
-        const olderAgeHours = (Date.now() - olderInTime) / (1000 * 60 * 60);
-        const olderMins = olderAgeHours > 12 ? 480 : Math.max(1, Math.round(olderAgeHours * 60));
+        const olderDiff = Math.max(1, Math.round((clockOutTime.getTime() - olderInTime) / (1000 * 60)));
         await tx.technicianAttendance.update({
           where: { id: older.id },
           data: {
-            clockOutAt: new Date(olderInTime + olderMins * 60 * 1000),
-            totalMinutes: olderMins,
-            notes: older.notes ? `${older.notes}; (Auto-closed by Admin)` : '(Auto-closed by Admin)'
+            clockOutAt: clockOutTime,
+            totalMinutes: olderDiff,
+            notes: older.notes ? `${older.notes}; (Closed by Admin)` : '(Closed by Admin)'
           }
         });
       }
@@ -456,43 +443,6 @@ attendanceRouter.get('/report', authorize(Role.ADMIN, Role.BOOKING_STAFF, Role.T
     }
   }
 
-  // Auto-heal: Close any dangling unclosed sessions from previous days or exceeding 14h
-  const nowMs = Date.now();
-  const todayStart = new Date();
-  todayStart.setUTCHours(0, 0, 0, 0);
-
-  try {
-    const dangling = await prisma.technicianAttendance.findMany({
-      where: {
-        clockOutAt: null,
-        OR: [
-          { date: { lt: todayStart } },
-          { clockInAt: { lt: new Date(nowMs - 14 * 60 * 60 * 1000) } }
-        ]
-      }
-    });
-
-    for (const d of dangling) {
-      const inTime = new Date(d.clockInAt).getTime();
-      const ageHours = (nowMs - inTime) / (1000 * 60 * 60);
-      const cappedMins = Math.min(480, Math.max(1, Math.round(ageHours * 60)));
-      await prisma.technicianAttendance.update({
-        where: { id: d.id },
-        data: {
-          clockOutAt: new Date(inTime + cappedMins * 60 * 1000),
-          totalMinutes: cappedMins,
-          notes: d.notes ? `${d.notes}; (Auto-closed dangling shift)` : 'Auto-closed dangling shift'
-        }
-      });
-      await prisma.technician.update({
-        where: { id: d.technicianId },
-        data: { isOnline: false, isAvailable: false }
-      }).catch(() => {});
-    }
-  } catch (_) {
-    // Non-blocking auto-heal
-  }
-
   const logs = await prisma.technicianAttendance.findMany({
     where: whereClause,
     include: {
@@ -548,19 +498,22 @@ attendanceRouter.get('/report', authorize(Role.ADMIN, Role.BOOKING_STAFF, Role.T
 
     const isCurrentActive = log.clockInAt && !log.clockOutAt;
     let sessionMins = log.totalMinutes || 0;
+    let isPendingClockOut = false;
+
     if (isCurrentActive) {
-      const elapsed = Math.round((Date.now() - new Date(log.clockInAt).getTime()) / (1000 * 60));
-      // Cap at 480 mins (8 hours) if older than 12h
-      sessionMins = elapsed > 720 ? 480 : Math.max(1, elapsed);
-      // Only mark as active if shift is recent (today / within 14h)
-      if (elapsed <= 840) {
-        consolidatedMap[key].activeSession = {
-          id: log.id,
-          clockInAt: log.clockInAt,
-          clockInLatitude: log.clockInLatitude,
-          clockInLongitude: log.clockInLongitude
-        };
-      }
+      const inTime = new Date(log.clockInAt).getTime();
+      const elapsed = Math.round((Date.now() - inTime) / (1000 * 60));
+      // Shifts older than 16 hours or from past days require Admin to select the actual clock-out time
+      isPendingClockOut = elapsed > 960;
+      sessionMins = isPendingClockOut ? 0 : Math.max(1, elapsed);
+
+      consolidatedMap[key].activeSession = {
+        id: log.id,
+        clockInAt: log.clockInAt,
+        clockInLatitude: log.clockInLatitude,
+        clockInLongitude: log.clockInLongitude,
+        isPendingClockOut
+      };
     }
 
     consolidatedMap[key].totalMinutes += sessionMins;
@@ -573,14 +526,21 @@ attendanceRouter.get('/report', authorize(Role.ADMIN, Role.BOOKING_STAFF, Role.T
       clockInLongitude: log.clockInLongitude,
       totalMinutes: sessionMins,
       durationMinutes: sessionMins,
+      isPendingClockOut,
       notes: log.notes
     });
   }
 
-  const consolidatedList = Object.values(consolidatedMap).map((c) => ({
-    ...c,
-    consolidatedFormatted: `${Math.floor(c.totalMinutes / 60)}h ${c.totalMinutes % 60}m`
-  }));
+  const consolidatedList = Object.values(consolidatedMap).map((c) => {
+    const hasPending = c.activeSession?.isPendingClockOut === true;
+    return {
+      ...c,
+      isPendingClockOut: hasPending,
+      consolidatedFormatted: hasPending && c.totalMinutes === 0
+        ? 'Pending Clock-Out'
+        : `${Math.floor(c.totalMinutes / 60)}h ${c.totalMinutes % 60}m`
+    };
+  });
 
   const totalLoggedMinutes = consolidatedList.reduce((acc, c) => acc + c.totalMinutes, 0);
   const totalTechniciansActive = consolidatedList.filter((c) => c.activeSession !== null).length;
