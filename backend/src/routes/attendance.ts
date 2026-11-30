@@ -251,9 +251,10 @@ attendanceRouter.post('/admin/clock-out', authorize(Role.ADMIN, Role.BOOKING_STA
     }
 
     const latestActive = activeSessions[0];
+    const inTime = new Date(latestActive.clockInAt).getTime();
 
     // Ensure clock-out time is not earlier than clock-in time
-    if (clockOutTime.getTime() < new Date(latestActive.clockInAt).getTime()) {
+    if (clockOutTime.getTime() < inTime) {
       return res.status(400).json({
         success: false,
         error: {
@@ -263,8 +264,21 @@ attendanceRouter.post('/admin/clock-out', authorize(Role.ADMIN, Role.BOOKING_STA
       });
     }
 
-    const diffMs = clockOutTime.getTime() - new Date(latestActive.clockInAt).getTime();
-    const totalMinutes = Math.max(1, Math.round(diffMs / (1000 * 60)));
+    let diffMs = clockOutTime.getTime() - inTime;
+    let totalMinutes = Math.max(1, Math.round(diffMs / (1000 * 60)));
+    let effectiveClockOut = clockOutTime;
+
+    // Auto-cap long or forgotten shifts (e.g. from previous days or exceeding 12 hours) when no explicit custom clockOutAt provided
+    const shiftAgeHours = (Date.now() - inTime) / (1000 * 60 * 60);
+    if (!clockOutAt) {
+      if (shiftAgeHours > 12) {
+        totalMinutes = 480; // Standard 8h shift cap
+        effectiveClockOut = new Date(inTime + 480 * 60 * 1000);
+      } else if (totalMinutes > 720) {
+        totalMinutes = 480;
+        effectiveClockOut = new Date(inTime + 480 * 60 * 1000);
+      }
+    }
 
     const updatedNotes = latestActive.notes
       ? `${latestActive.notes}; [Admin Clock-Out by ${adminName}]: ${reasonText}`
@@ -275,7 +289,7 @@ attendanceRouter.post('/admin/clock-out', authorize(Role.ADMIN, Role.BOOKING_STA
       const record = await tx.technicianAttendance.update({
         where: { id: latestActive.id },
         data: {
-          clockOutAt: clockOutTime,
+          clockOutAt: effectiveClockOut,
           totalMinutes,
           notes: updatedNotes
         }
@@ -284,12 +298,14 @@ attendanceRouter.post('/admin/clock-out', authorize(Role.ADMIN, Role.BOOKING_STA
       // Close any older dangling unclosed sessions for this technician
       for (let i = 1; i < activeSessions.length; i++) {
         const older = activeSessions[i];
-        const olderDiff = Math.max(1, Math.round((clockOutTime.getTime() - new Date(older.clockInAt).getTime()) / (1000 * 60)));
+        const olderInTime = new Date(older.clockInAt).getTime();
+        const olderAgeHours = (Date.now() - olderInTime) / (1000 * 60 * 60);
+        const olderMins = olderAgeHours > 12 ? 480 : Math.max(1, Math.round(olderAgeHours * 60));
         await tx.technicianAttendance.update({
           where: { id: older.id },
           data: {
-            clockOutAt: clockOutTime,
-            totalMinutes: Math.min(480, olderDiff),
+            clockOutAt: new Date(olderInTime + olderMins * 60 * 1000),
+            totalMinutes: olderMins,
             notes: older.notes ? `${older.notes}; (Auto-closed by Admin)` : '(Auto-closed by Admin)'
           }
         });
@@ -440,6 +456,43 @@ attendanceRouter.get('/report', authorize(Role.ADMIN, Role.BOOKING_STAFF, Role.T
     }
   }
 
+  // Auto-heal: Close any dangling unclosed sessions from previous days or exceeding 14h
+  const nowMs = Date.now();
+  const todayStart = new Date();
+  todayStart.setUTCHours(0, 0, 0, 0);
+
+  try {
+    const dangling = await prisma.technicianAttendance.findMany({
+      where: {
+        clockOutAt: null,
+        OR: [
+          { date: { lt: todayStart } },
+          { clockInAt: { lt: new Date(nowMs - 14 * 60 * 60 * 1000) } }
+        ]
+      }
+    });
+
+    for (const d of dangling) {
+      const inTime = new Date(d.clockInAt).getTime();
+      const ageHours = (nowMs - inTime) / (1000 * 60 * 60);
+      const cappedMins = Math.min(480, Math.max(1, Math.round(ageHours * 60)));
+      await prisma.technicianAttendance.update({
+        where: { id: d.id },
+        data: {
+          clockOutAt: new Date(inTime + cappedMins * 60 * 1000),
+          totalMinutes: cappedMins,
+          notes: d.notes ? `${d.notes}; (Auto-closed dangling shift)` : 'Auto-closed dangling shift'
+        }
+      });
+      await prisma.technician.update({
+        where: { id: d.technicianId },
+        data: { isOnline: false, isAvailable: false }
+      }).catch(() => {});
+    }
+  } catch (_) {
+    // Non-blocking auto-heal
+  }
+
   const logs = await prisma.technicianAttendance.findMany({
     where: whereClause,
     include: {
@@ -496,13 +549,18 @@ attendanceRouter.get('/report', authorize(Role.ADMIN, Role.BOOKING_STAFF, Role.T
     const isCurrentActive = log.clockInAt && !log.clockOutAt;
     let sessionMins = log.totalMinutes || 0;
     if (isCurrentActive) {
-      sessionMins = Math.max(1, Math.round((Date.now() - new Date(log.clockInAt).getTime()) / (1000 * 60)));
-      consolidatedMap[key].activeSession = {
-        id: log.id,
-        clockInAt: log.clockInAt,
-        clockInLatitude: log.clockInLatitude,
-        clockInLongitude: log.clockInLongitude
-      };
+      const elapsed = Math.round((Date.now() - new Date(log.clockInAt).getTime()) / (1000 * 60));
+      // Cap at 480 mins (8 hours) if older than 12h
+      sessionMins = elapsed > 720 ? 480 : Math.max(1, elapsed);
+      // Only mark as active if shift is recent (today / within 14h)
+      if (elapsed <= 840) {
+        consolidatedMap[key].activeSession = {
+          id: log.id,
+          clockInAt: log.clockInAt,
+          clockInLatitude: log.clockInLatitude,
+          clockInLongitude: log.clockInLongitude
+        };
+      }
     }
 
     consolidatedMap[key].totalMinutes += sessionMins;

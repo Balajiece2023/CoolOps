@@ -298,14 +298,55 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
     );
   }
 
+  bool _hasActiveAttendance(dynamic techId) {
+    if (techId == null) return false;
+    final idStr = techId.toString();
+    return _consolidatedAttendance.any((c) => (c['technicianId']?.toString() == idStr) && c['activeSession'] != null);
+  }
+
   void _showAdminClockOutDialog(Map<String, dynamic> tech) {
     final user = tech['user'] ?? {};
     final techName = user['name'] ?? tech['technicianName'] ?? 'Technician';
     final techId = (tech['id'] ?? tech['technicianId'] ?? user['id'] ?? '').toString();
 
-    DateTime selectedClockOutTime = DateTime.now();
-    bool useCustomTime = false;
-    final notesCtrl = TextEditingController(text: 'Technician forgot to clock out');
+    // Look up active session details for this technician across state
+    final matchingCons = _consolidatedAttendance.firstWhere(
+      (c) => c['technicianId']?.toString() == techId,
+      orElse: () => {},
+    );
+    final activeShift = tech['activeSession'] ?? matchingCons['activeSession'];
+    DateTime shiftClockIn = DateTime.now();
+    bool isOverdueShift = false;
+
+    if (activeShift != null && activeShift['clockInAt'] != null) {
+      try {
+        shiftClockIn = DateTime.parse(activeShift['clockInAt'].toString()).toLocal();
+        if (DateTime.now().difference(shiftClockIn).inHours >= 12 || shiftClockIn.day != DateTime.now().day) {
+          isOverdueShift = true;
+        }
+      } catch (_) {}
+    } else if (tech['date'] != null) {
+      try {
+        final d = DateTime.parse(tech['date'].toString()).toLocal();
+        if (d.day != DateTime.now().day) {
+          shiftClockIn = d;
+          isOverdueShift = true;
+        }
+      } catch (_) {}
+    }
+
+    // Default clock-out timestamp
+    DateTime standardShiftEnd = shiftClockIn.add(const Duration(hours: 8));
+    if (standardShiftEnd.isAfter(DateTime.now())) {
+      standardShiftEnd = DateTime.now();
+    }
+
+    // 0: Standard/Now, 1: Custom Time
+    int timeOption = 0;
+    DateTime selectedClockOutTime = isOverdueShift ? standardShiftEnd : DateTime.now();
+    final notesCtrl = TextEditingController(
+      text: isOverdueShift ? 'Technician forgot to clock out (shift completed)' : 'Technician shift ended by Admin',
+    );
 
     showDialog(
       context: context,
@@ -348,6 +389,47 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (isOverdueShift) ...[
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: isDark ? const Color(0xFF332A00) : const Color(0xFFFEFCE8),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.amber.shade600.withOpacity(0.4)),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.history_toggle_off_rounded, color: Colors.amber.shade800, size: 20),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Unclosed Past Shift Detected',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: isDark ? Colors.amber.shade200 : Colors.amber.shade900,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Shift started on ${DateFormat('EEE, dd MMM at hh:mm a').format(shiftClockIn)}. Technician forgot to clock out.',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF78350F),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
@@ -362,7 +444,7 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'Use this when $techName forgot to clock out at the end of their shift. This will stop GPS tracking, record their working hours, and set their status to Offline.',
+                            'Clocking out will stop tracking, finalize logged hours across Roster, Live Radar, and Timesheets, and set $techName to Offline.',
                             style: TextStyle(
                               fontSize: 12,
                               color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF991B1B),
@@ -375,55 +457,59 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                   const SizedBox(height: 16),
                   const Text('Clock Out Time', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                   const SizedBox(height: 8),
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
-                      Expanded(
-                        child: ChoiceChip(
-                          label: const Text('Now (Current)'),
-                          selected: !useCustomTime,
-                          selectedColor: AppTheme.primaryBlue.withOpacity(0.15),
-                          onSelected: (val) {
-                            if (val) {
+                      ChoiceChip(
+                        label: Text(
+                          isOverdueShift
+                              ? 'Standard 8h Shift (${DateFormat('hh:mm a').format(standardShiftEnd)})'
+                              : 'Now (${DateFormat('hh:mm a').format(DateTime.now())})',
+                        ),
+                        selected: timeOption == 0,
+                        selectedColor: AppTheme.primaryBlue.withOpacity(0.15),
+                        onSelected: (val) {
+                          if (val) {
+                            setDialogState(() {
+                              timeOption = 0;
+                              selectedClockOutTime = isOverdueShift ? standardShiftEnd : DateTime.now();
+                            });
+                          }
+                        },
+                      ),
+                      ChoiceChip(
+                        label: Text(
+                          isOverdueShift
+                              ? 'Custom Time (${DateFormat('dd MMM').format(shiftClockIn)})'
+                              : 'Custom Time',
+                        ),
+                        selected: timeOption == 1,
+                        selectedColor: AppTheme.primaryBlue.withOpacity(0.15),
+                        onSelected: (val) async {
+                          if (val) {
+                            final pickedTime = await showTimePicker(
+                              context: ctx,
+                              initialTime: TimeOfDay.fromDateTime(selectedClockOutTime),
+                            );
+                            if (pickedTime != null) {
                               setDialogState(() {
-                                useCustomTime = false;
-                                selectedClockOutTime = DateTime.now();
+                                timeOption = 1;
+                                selectedClockOutTime = DateTime(
+                                  shiftClockIn.year,
+                                  shiftClockIn.month,
+                                  shiftClockIn.day,
+                                  pickedTime.hour,
+                                  pickedTime.minute,
+                                );
                               });
                             }
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: ChoiceChip(
-                          label: const Text('Custom Time'),
-                          selected: useCustomTime,
-                          selectedColor: AppTheme.primaryBlue.withOpacity(0.15),
-                          onSelected: (val) async {
-                            if (val) {
-                              final pickedTime = await showTimePicker(
-                                context: ctx,
-                                initialTime: TimeOfDay.fromDateTime(selectedClockOutTime),
-                              );
-                              if (pickedTime != null) {
-                                final now = DateTime.now();
-                                setDialogState(() {
-                                  useCustomTime = true;
-                                  selectedClockOutTime = DateTime(
-                                    now.year,
-                                    now.month,
-                                    now.day,
-                                    pickedTime.hour,
-                                    pickedTime.minute,
-                                  );
-                                });
-                              }
-                            }
-                          },
-                        ),
+                          }
+                        },
                       ),
                     ],
                   ),
-                  if (useCustomTime) ...[
+                  if (timeOption == 1) ...[
                     const SizedBox(height: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -436,7 +522,7 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                           const Icon(Icons.access_time, size: 16, color: AppTheme.primaryBlue),
                           const SizedBox(width: 8),
                           Text(
-                            'Selected: ${DateFormat('hh:mm a').format(selectedClockOutTime)}',
+                            'Selected: ${DateFormat('dd MMM, hh:mm a').format(selectedClockOutTime)}',
                             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
                           ),
                           const Spacer(),
@@ -447,12 +533,11 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                                 initialTime: TimeOfDay.fromDateTime(selectedClockOutTime),
                               );
                               if (pickedTime != null) {
-                                final now = DateTime.now();
                                 setDialogState(() {
                                   selectedClockOutTime = DateTime(
-                                    now.year,
-                                    now.month,
-                                    now.day,
+                                    shiftClockIn.year,
+                                    shiftClockIn.month,
+                                    shiftClockIn.day,
                                     pickedTime.hour,
                                     pickedTime.minute,
                                   );
@@ -500,11 +585,16 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                   try {
                     final res = await ref.read(apiRepositoryProvider).adminClockOutTechnician(
                           technicianId: techId,
-                          clockOutTime: useCustomTime ? selectedClockOutTime : null,
+                          clockOutTime: selectedClockOutTime,
                           notes: notesCtrl.text.trim(),
                         );
                     if (ctx.mounted) Navigator.pop(ctx);
                     await _loadData();
+                    final dateStr = DateFormat('yyyy-MM-dd').format(_selectedTimesheetDate);
+                    final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
+                    if (dateStr != todayStr) {
+                      await _loadAttendanceForDate(_selectedTimesheetDate);
+                    }
                     if (mounted) {
                       final msg = res['message'] ?? 'Technician clocked out successfully!';
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -994,11 +1084,19 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                   ),
                 ),
                 if (isActive) ...[
-                  if (isOnline)
+                  if (isOnline || _hasActiveAttendance(tech['id']))
                     IconButton(
                       icon: const Icon(Icons.logout_rounded, color: Colors.redAccent, size: 20),
-                      tooltip: 'Clock Out Technician (Admin)',
-                      onPressed: () => _showAdminClockOutDialog(tech),
+                      tooltip: isOnline ? 'Clock Out Technician (Admin)' : 'End Active Shift (Admin)',
+                      onPressed: () {
+                        final techForDialog = Map<String, dynamic>.from(tech);
+                        final matchingCons = _consolidatedAttendance.firstWhere(
+                          (c) => c['technicianId']?.toString() == tech['id']?.toString(),
+                          orElse: () => {},
+                        );
+                        techForDialog['activeSession'] = matchingCons['activeSession'];
+                        _showAdminClockOutDialog(techForDialog);
+                      },
                     ),
                   IconButton(
                     icon: const Icon(Icons.picture_as_pdf_outlined, color: Colors.indigo, size: 20),
@@ -1355,7 +1453,15 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                         ),
                         icon: const Icon(Icons.logout_rounded, color: Colors.redAccent, size: 16),
                         label: const Text('Clock Out', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                        onPressed: () => _showAdminClockOutDialog(item),
+                        onPressed: () {
+                          final itemForDialog = Map<String, dynamic>.from(item);
+                          final matchingCons = _consolidatedAttendance.firstWhere(
+                            (c) => c['technicianId']?.toString() == item['id']?.toString(),
+                            orElse: () => {},
+                          );
+                          itemForDialog['activeSession'] = matchingCons['activeSession'];
+                          _showAdminClockOutDialog(itemForDialog);
+                        },
                       ),
                     ],
                   ),
@@ -1560,6 +1666,10 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                 },
               );
 
+              final techForDialog = Map<String, dynamic>.from(techObj);
+              techForDialog['activeSession'] = activeSession;
+              techForDialog['date'] = techRecord['date'];
+
               return Card(
                 margin: const EdgeInsets.only(bottom: 12),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -1592,7 +1702,7 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                           ),
                           if (isWorkingNow) ...[
                             InkWell(
-                              onTap: () => _showAdminClockOutDialog(techObj),
+                              onTap: () => _showAdminClockOutDialog(techForDialog),
                               borderRadius: BorderRadius.circular(8),
                               child: Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
@@ -1667,7 +1777,7 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                             ),
                             icon: const Icon(Icons.logout_rounded, color: Colors.redAccent, size: 16),
                             label: const Text('Admin Clock Out (End Active Shift)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                            onPressed: () => _showAdminClockOutDialog(techObj),
+                            onPressed: () => _showAdminClockOutDialog(techForDialog),
                           ),
                         ),
                         const SizedBox(height: 12),

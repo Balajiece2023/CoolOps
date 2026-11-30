@@ -258,6 +258,29 @@ techniciansRouter.patch('/availability', async (req: Request, res: Response) => 
       });
     }
 
+    // When marking offline, guarantee that active attendance sessions are also closed so Roster, Radar & Timesheets stay in sync
+    if (body.isOnline === false) {
+      try {
+        const openSessions = await prisma.technicianAttendance.findMany({
+          where: { technicianId: techId, clockOutAt: null }
+        });
+        for (const s of openSessions) {
+          const inTime = new Date(s.clockInAt).getTime();
+          const diffMins = Math.round((Date.now() - inTime) / (1000 * 60));
+          const cappedMins = diffMins > 720 ? 480 : Math.max(1, diffMins);
+          const outTime = diffMins > 720 ? new Date(inTime + 480 * 60 * 1000) : new Date();
+          await prisma.technicianAttendance.update({
+            where: { id: s.id },
+            data: {
+              clockOutAt: outTime,
+              totalMinutes: cappedMins,
+              notes: s.notes ? `${s.notes}; (Closed on status offline)` : '(Closed on status offline)'
+            }
+          });
+        }
+      } catch (_) {}
+    }
+
     return res.json({
       success: true,
       message: `Technician status is now ${body.isOnline ? 'Online (Available)' : 'Offline'}`,
@@ -317,8 +340,21 @@ techniciansRouter.post('/:id/clock-out', authorize(Role.ADMIN, Role.BOOKING_STAF
     }
 
     const latestActive = activeSessions[0];
-    const diffMs = Math.max(0, clockOutTime.getTime() - new Date(latestActive.clockInAt).getTime());
-    const totalMinutes = Math.max(1, Math.round(diffMs / (1000 * 60)));
+    const inTime = new Date(latestActive.clockInAt).getTime();
+    let diffMs = Math.max(0, clockOutTime.getTime() - inTime);
+    let totalMinutes = Math.max(1, Math.round(diffMs / (1000 * 60)));
+    let effectiveClockOutAt = clockOutTime;
+
+    const shiftAgeHours = (Date.now() - inTime) / (1000 * 60 * 60);
+    if (!clockOutAt) {
+      if (shiftAgeHours > 12) {
+        totalMinutes = 480;
+        effectiveClockOutAt = new Date(inTime + 480 * 60 * 1000);
+      } else if (totalMinutes > 720) {
+        totalMinutes = 480;
+        effectiveClockOutAt = new Date(inTime + 480 * 60 * 1000);
+      }
+    }
 
     const updatedNotes = latestActive.notes
       ? `${latestActive.notes}; [Admin Clock-Out by ${adminName}]: ${reasonText}`
@@ -328,7 +364,7 @@ techniciansRouter.post('/:id/clock-out', authorize(Role.ADMIN, Role.BOOKING_STAF
       const record = await tx.technicianAttendance.update({
         where: { id: latestActive.id },
         data: {
-          clockOutAt: clockOutTime,
+          clockOutAt: effectiveClockOutAt,
           totalMinutes,
           notes: updatedNotes
         }
@@ -336,12 +372,14 @@ techniciansRouter.post('/:id/clock-out', authorize(Role.ADMIN, Role.BOOKING_STAF
 
       for (let i = 1; i < activeSessions.length; i++) {
         const older = activeSessions[i];
-        const olderDiff = Math.max(1, Math.round((clockOutTime.getTime() - new Date(older.clockInAt).getTime()) / (1000 * 60)));
+        const olderInTime = new Date(older.clockInAt).getTime();
+        const olderDiff = Math.max(1, Math.round((Date.now() - olderInTime) / (1000 * 60)));
+        const olderCapped = Math.min(480, olderDiff);
         await tx.technicianAttendance.update({
           where: { id: older.id },
           data: {
-            clockOutAt: clockOutTime,
-            totalMinutes: Math.min(480, olderDiff),
+            clockOutAt: new Date(olderInTime + olderCapped * 60 * 1000),
+            totalMinutes: olderCapped,
             notes: older.notes ? `${older.notes}; (Auto-closed by Admin)` : '(Auto-closed by Admin)'
           }
         });
