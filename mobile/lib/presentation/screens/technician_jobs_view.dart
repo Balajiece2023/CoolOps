@@ -18,7 +18,7 @@ class TechnicianJobsView extends ConsumerStatefulWidget {
   ConsumerState<TechnicianJobsView> createState() => _TechnicianJobsViewState();
 }
 
-class _TechnicianJobsViewState extends ConsumerState<TechnicianJobsView> {
+class _TechnicianJobsViewState extends ConsumerState<TechnicianJobsView> with WidgetsBindingObserver {
   bool _isOnline = false;
   Map<String, dynamic>? _todayAttendance;
   bool _isStatusLoading = false;
@@ -27,13 +27,22 @@ class _TechnicianJobsViewState extends ConsumerState<TechnicianJobsView> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _fetchAttendanceAndStatus();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _locationPingTimer?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _fetchAttendanceAndStatus();
+    }
   }
 
   Future<void> _fetchAttendanceAndStatus() async {
@@ -80,7 +89,20 @@ class _TechnicianJobsViewState extends ConsumerState<TechnicianJobsView> {
       final position = await LocationService.getCurrentPosition();
       final double lat = position?.latitude ?? LocationService.defaultLatitude;
       final double lng = position?.longitude ?? LocationService.defaultLongitude;
-      await repo.pingTechnicianLocation(latitude: lat, longitude: lng);
+      final res = await repo.pingTechnicianLocation(latitude: lat, longitude: lng);
+      if (res != null && res['isOnline'] == false && mounted) {
+        _locationPingTimer?.cancel();
+        await _fetchAttendanceAndStatus();
+        if (mounted && res['autoClockedOut'] == true) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('⏰ Shift auto-closed at 8:00 PM IST. Tap "Clock In Again" if you need to extend work.'),
+              backgroundColor: Color(0xFFB45309),
+              duration: Duration(seconds: 5),
+            ),
+          );
+        }
+      }
     } catch (_) {
       // Non-blocking ping failure
     }
@@ -218,6 +240,7 @@ class _TechnicianJobsViewState extends ConsumerState<TechnicianJobsView> {
                     final sessions = (_todayAttendance?['sessions'] as List?) ?? [];
                     final consolidated = _todayAttendance?['consolidatedFormatted'] ?? '0h 0m';
                     final isClockedIn = activeSession != null;
+                    final bool lastAutoClosedAt8Pm = !isClockedIn && _todayAttendance?['lastAutoClosedAt8Pm'] == true;
 
                     String subtitleText = 'Not Clocked In Today';
                     if (isClockedIn) {
@@ -325,6 +348,29 @@ class _TechnicianJobsViewState extends ConsumerState<TechnicianJobsView> {
                             ),
                           ],
                         ),
+                        if (lastAutoClosedAt8Pm) ...[
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEF3C7),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: Colors.amber.shade400),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(Icons.schedule, size: 15, color: Colors.amber.shade900),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Shift auto-closed at 8:00 PM IST. Tap "Clock In Again" to extend work.',
+                                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.amber.shade900),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ],
                     );
                   },

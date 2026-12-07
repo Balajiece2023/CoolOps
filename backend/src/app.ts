@@ -152,8 +152,28 @@ export function startServer() {
     console.log(`🚀 [Caring CoolTech AC Server] running on http://0.0.0.0:${config.port}${config.apiPrefix}`);
   });
 
+  let autoCloseInterval: NodeJS.Timeout | null = null;
+  if (config.env !== 'test') {
+    import('./services/attendanceAutoCloseService')
+      .then(({ autoCloseExpiredShifts }) => {
+        autoCloseExpiredShifts();
+        autoCloseInterval = setInterval(() => {
+          autoCloseExpiredShifts();
+        }, 60 * 1000);
+        // Do not block process exit if shutting down
+        if (typeof autoCloseInterval.unref === 'function') {
+          autoCloseInterval.unref();
+        }
+      })
+      .catch((err) => console.error('[AutoClockOut] Failed to start scheduler:', err));
+  }
+
   const shutdown = async (signal: string) => {
     console.log(`[Server] Received ${signal}, shutting down gracefully...`);
+    if (autoCloseInterval) {
+      clearInterval(autoCloseInterval);
+      autoCloseInterval = null;
+    }
     server.close(async () => {
       try {
         const { prisma } = await import('./prisma');

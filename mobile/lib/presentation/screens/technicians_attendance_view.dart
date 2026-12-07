@@ -1824,6 +1824,7 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                               : '${(mins / 60).floor()}h ${mins.toInt() % 60}m';
                           final lat = s['clockInLatitude'] as num?;
                           final lng = s['clockInLongitude'] as num?;
+                          final bool isAuto8Pm = (s['notes'] ?? '').toString().contains('Auto clocked out at 8:00 PM');
 
                           return Container(
                             margin: const EdgeInsets.only(bottom: 6),
@@ -1842,6 +1843,18 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                                 const Icon(Icons.logout, size: 14, color: Color(0xFFDC2626)),
                                 const SizedBox(width: 4),
                                 Text('Out: $outTime', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500)),
+                                if (isAuto8Pm) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFEFF6FF),
+                                      borderRadius: BorderRadius.circular(4),
+                                      border: Border.all(color: AppTheme.primaryBlue.withValues(alpha: 0.3)),
+                                    ),
+                                    child: const Text('Auto 8 PM', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
+                                  ),
+                                ],
                                 const Spacer(),
                                 Text(shiftDur, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
                                 if (lat != null && lng != null) ...[

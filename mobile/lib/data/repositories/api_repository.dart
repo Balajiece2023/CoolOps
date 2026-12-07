@@ -412,14 +412,16 @@ class ApiRepository {
     });
   }
 
-  Future<void> pingTechnicianLocation({
+  Future<Map<String, dynamic>?> pingTechnicianLocation({
     required double latitude,
     required double longitude,
   }) async {
-    await _client.dio.post('/technicians/location', data: {
+    final res = await _client.dio.post('/technicians/location', data: {
       'latitude': latitude,
       'longitude': longitude,
     });
+    final data = res.data['data'];
+    return data is Map<String, dynamic> ? data : null;
   }
 
   Future<List<Map<String, dynamic>>> getLiveTechnicianLocations() async {

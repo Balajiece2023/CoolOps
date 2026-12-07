@@ -5,6 +5,7 @@ import { prisma } from '../prisma';
 import { authenticate, authorize } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
 import { Role } from '@prisma/client';
+import { autoCloseExpiredShifts, getIstDateBucket } from '../services/attendanceAutoCloseService';
 
 export const techniciansRouter = Router();
 
@@ -12,6 +13,8 @@ techniciansRouter.use(authenticate);
 
 // 1. List all technicians (Admin, Staff, or Technician seeing availability directory)
 techniciansRouter.get('/', async (_req: Request, res: Response) => {
+  await autoCloseExpiredShifts();
+
   const technicians = await prisma.technician.findMany({
     include: {
       user: {
@@ -258,13 +261,13 @@ techniciansRouter.patch('/availability', async (req: Request, res: Response) => 
       });
     }
 
-    // When marking offline via availability toggle, close today's active session if currently running
+    // When marking offline via availability toggle, close expired 8PM shifts and today's IST active session
     if (body.isOnline === false) {
       try {
-        const today = new Date();
-        today.setUTCHours(0, 0, 0, 0);
+        await autoCloseExpiredShifts({ technicianId: techId });
+        const todayBucket = getIstDateBucket();
         const openSessions = await prisma.technicianAttendance.findMany({
-          where: { technicianId: techId, clockOutAt: null, date: { gte: today } }
+          where: { technicianId: techId, clockOutAt: null, date: { gte: todayBucket } }
         });
         for (const s of openSessions) {
           const inTime = new Date(s.clockInAt).getTime();
@@ -409,6 +412,34 @@ techniciansRouter.post('/location', validateBody(locationPingSchema), async (req
 
   const { latitude, longitude } = req.body;
 
+  // Enforce 8:00 PM IST auto clock-out before accepting an online ping
+  const autoCloseRes = await autoCloseExpiredShifts({ technicianId: user.technicianId });
+  const activeSession = await prisma.technicianAttendance.findFirst({
+    where: {
+      technicianId: user.technicianId,
+      clockOutAt: null
+    }
+  });
+
+  if (!activeSession) {
+    await prisma.technician.update({
+      where: { id: user.technicianId },
+      data: {
+        isOnline: false,
+        isAvailable: false
+      }
+    }).catch(() => {});
+
+    return res.json({
+      success: true,
+      message: 'Shift is closed (8:00 PM auto clock-out). Clock in again to extend work.',
+      data: {
+        isOnline: false,
+        autoClockedOut: autoCloseRes.closedSessionIds.length > 0
+      }
+    });
+  }
+
   await prisma.technician.update({
     where: { id: user.technicianId },
     data: {
@@ -427,11 +458,17 @@ techniciansRouter.post('/location', validateBody(locationPingSchema), async (req
     }
   });
 
-  return res.json({ success: true, message: 'Location recorded' });
+  return res.json({
+    success: true,
+    message: 'Location recorded',
+    data: { isOnline: true, autoClockedOut: false }
+  });
 });
 
 // 6. Admin Live Map & Tracking Data (Admin & Staff)
 techniciansRouter.get('/live-locations', authorize(Role.ADMIN, Role.BOOKING_STAFF), async (_req: Request, res: Response) => {
+  await autoCloseExpiredShifts();
+
   const onlineTechnicians = await prisma.technician.findMany({
     where: {
       user: { isActive: true },

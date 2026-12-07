@@ -3,12 +3,18 @@ import { z } from 'zod';
 import { prisma } from '../prisma';
 import { authenticate, authorize } from '../middleware/auth';
 import { Role } from '@prisma/client';
+import {
+  AUTO_CLOCK_OUT_NOTE,
+  autoCloseExpiredShifts,
+  getIstDateBucket,
+  getIstDayUtcBounds
+} from '../services/attendanceAutoCloseService';
 
 export const attendanceRouter = Router();
 
 attendanceRouter.use(authenticate);
 
-// 1. Clock In (Technician) - Supports multiple shift sessions per day
+// 1. Clock In (Technician) - Supports multiple shift sessions per day (including post-8PM extensions)
 attendanceRouter.post('/clock-in', async (req: Request, res: Response) => {
   const user = req.user!;
   if (!user.technicianId) {
@@ -16,12 +22,14 @@ attendanceRouter.post('/clock-in', async (req: Request, res: Response) => {
   }
 
   const { latitude, longitude, notes } = req.body;
-
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
+  const now = new Date();
+  const todayBucket = getIstDateBucket(now);
 
   try {
-    // Check if there is already an active unclosed session
+    // Close any previous shift whose 8:00 PM IST cutoff has already passed
+    await autoCloseExpiredShifts({ technicianId: user.technicianId, now });
+
+    // Check if there is still an active unclosed session (current pre-8PM shift or active extension shift)
     const existingActive = await prisma.technicianAttendance.findFirst({
       where: {
         technicianId: user.technicianId,
@@ -31,29 +39,11 @@ attendanceRouter.post('/clock-in', async (req: Request, res: Response) => {
     });
 
     if (existingActive) {
-      const sessionAgeHours = (Date.now() - new Date(existingActive.clockInAt).getTime()) / (1000 * 60 * 60);
-      const sessionDate = new Date(existingActive.date);
-      sessionDate.setUTCHours(0, 0, 0, 0);
-
-      // If from a previous day or older than 12 hours, auto-close it!
-      if (sessionDate.getTime() < today.getTime() || sessionAgeHours > 12) {
-        const cappedMinutes = Math.min(480, Math.max(1, Math.round(sessionAgeHours * 60)));
-        await prisma.technicianAttendance.update({
-          where: { id: existingActive.id },
-          data: {
-            clockOutAt: new Date(new Date(existingActive.clockInAt).getTime() + cappedMinutes * 60 * 1000),
-            totalMinutes: cappedMinutes,
-            notes: existingActive.notes ? `${existingActive.notes} (Auto-closed next day)` : 'Auto-closed next day'
-          }
-        });
-      } else {
-        // If active session from today is already running, return it idempotently with 200
-        return res.status(200).json({
-          success: true,
-          message: 'Active shift session is already running.',
-          data: existingActive
-        });
-      }
+      return res.status(200).json({
+        success: true,
+        message: 'Active shift session is already running.',
+        data: existingActive
+      });
     }
 
     const attendance = await prisma.$transaction(async (tx) => {
@@ -61,8 +51,8 @@ attendanceRouter.post('/clock-in', async (req: Request, res: Response) => {
       const record = await tx.technicianAttendance.create({
         data: {
           technicianId: user.technicianId!,
-          date: today,
-          clockInAt: new Date(),
+          date: todayBucket,
+          clockInAt: now,
           clockInLatitude: latitude,
           clockInLongitude: longitude,
           notes
@@ -350,50 +340,37 @@ attendanceRouter.get('/today', async (req: Request, res: Response) => {
     return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'User is not linked to a technician profile' } });
   }
 
-  const today = new Date();
-  today.setUTCHours(0, 0, 0, 0);
-  const tomorrow = new Date(today);
-  tomorrow.setDate(today.getDate() + 1);
+  const now = new Date();
+  await autoCloseExpiredShifts({ technicianId: user.technicianId, now });
 
-  // 1. Auto-close any dangling unclosed sessions from previous days
-  const danglingSessions = await prisma.technicianAttendance.findMany({
-    where: {
-      technicianId: user.technicianId,
-      clockOutAt: null,
-      date: { lt: today }
-    }
-  });
+  const todayBucket = getIstDateBucket(now);
+  const tomorrowBucket = new Date(todayBucket.getTime() + 24 * 60 * 60 * 1000);
+  const { startUtc: istDayStart, endUtc: istDayEnd } = getIstDayUtcBounds(now);
 
-  for (const ds of danglingSessions) {
-    const sessionAgeHours = (Date.now() - new Date(ds.clockInAt).getTime()) / (1000 * 60 * 60);
-    const cappedMinutes = Math.min(480, Math.max(1, Math.round(sessionAgeHours * 60)));
-    await prisma.technicianAttendance.update({
-      where: { id: ds.id },
-      data: {
-        clockOutAt: new Date(new Date(ds.clockInAt).getTime() + cappedMinutes * 60 * 1000),
-        totalMinutes: cappedMinutes,
-        notes: ds.notes ? `${ds.notes} (Auto-closed next day)` : 'Auto-closed next day'
-      }
-    });
-  }
-
-  // 2. Fetch today's sessions
+  // Fetch today's IST sessions
   const sessions = await prisma.technicianAttendance.findMany({
     where: {
       technicianId: user.technicianId,
-      date: { gte: today, lt: tomorrow }
+      OR: [
+        { date: { gte: todayBucket, lt: tomorrowBucket } },
+        { clockInAt: { gte: istDayStart, lt: istDayEnd } }
+      ]
     },
     orderBy: { clockInAt: 'desc' }
   });
 
   const activeSession = sessions.find((s) => s.clockOutAt === null) || null;
+  const lastAutoClosedAt8Pm =
+    activeSession === null &&
+    sessions.length > 0 &&
+    Boolean(sessions[0].notes?.includes(AUTO_CLOCK_OUT_NOTE));
 
   let consolidatedMinutesToday = 0;
   for (const s of sessions) {
     if (s.totalMinutes) {
       consolidatedMinutesToday += s.totalMinutes;
     } else if (s.clockInAt && !s.clockOutAt) {
-      const elapsed = Math.round((Date.now() - new Date(s.clockInAt).getTime()) / (1000 * 60));
+      const elapsed = Math.round((now.getTime() - new Date(s.clockInAt).getTime()) / (1000 * 60));
       consolidatedMinutesToday += Math.max(0, elapsed);
     }
   }
@@ -405,7 +382,8 @@ attendanceRouter.get('/today', async (req: Request, res: Response) => {
       sessions,
       consolidatedMinutesToday,
       consolidatedFormatted: `${Math.floor(consolidatedMinutesToday / 60)}h ${consolidatedMinutesToday % 60}m`,
-      isOnline: activeSession !== null
+      isOnline: activeSession !== null,
+      lastAutoClosedAt8Pm
     }
   });
 });
@@ -422,6 +400,9 @@ attendanceRouter.get('/report', authorize(Role.ADMIN, Role.BOOKING_STAFF, Role.T
     }
     technicianId = req.user!.technicianId;
   }
+
+  // Ensure any expired shifts past their 8:00 PM IST cutoff are closed before generating the report
+  await autoCloseExpiredShifts({ technicianId: technicianId ? String(technicianId) : undefined });
 
   const whereClause: any = {};
 
