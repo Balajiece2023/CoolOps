@@ -504,8 +504,13 @@ techniciansRouter.get('/live-locations', authorize(Role.ADMIN, Role.BOOKING_STAF
 // 7. Individual Technician Detailed Performance & Timesheet Report (Admin & Staff)
 techniciansRouter.get('/:id/report', authorize(Role.ADMIN, Role.BOOKING_STAFF), async (req: Request, res: Response) => {
   try {
+    const { startDate, endDate, periodLabel } = req.query;
     const { getTechnicianReportData } = await import('../services/technicianReportService');
-    const report = await getTechnicianReportData(req.params.id);
+    const report = await getTechnicianReportData(req.params.id, {
+      startDate: startDate ? String(startDate) : undefined,
+      endDate: endDate ? String(endDate) : undefined,
+      periodLabel: periodLabel ? String(periodLabel) : undefined
+    });
     return res.json({ success: true, data: report });
   } catch (err: any) {
     return res.status(404).json({ success: false, error: { code: 'REPORT_NOT_FOUND', message: err.message } });
@@ -515,8 +520,13 @@ techniciansRouter.get('/:id/report', authorize(Role.ADMIN, Role.BOOKING_STAFF), 
 // 8. Download Individual Technician Report PDF (Admin & Staff)
 techniciansRouter.get('/:id/report/pdf', authorize(Role.ADMIN, Role.BOOKING_STAFF), async (req: Request, res: Response) => {
   try {
+    const { startDate, endDate, periodLabel } = req.query;
     const { generateTechnicianReportPdf } = await import('../services/technicianReportService');
-    await generateTechnicianReportPdf(req.params.id, res);
+    await generateTechnicianReportPdf(req.params.id, res, {
+      startDate: startDate ? String(startDate) : undefined,
+      endDate: endDate ? String(endDate) : undefined,
+      periodLabel: periodLabel ? String(periodLabel) : undefined
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: { code: 'PDF_REPORT_FAILED', message: err.message } });
   }

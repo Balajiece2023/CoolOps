@@ -507,6 +507,27 @@ class ApiRepository {
     return {'logs': <Map<String, dynamic>>[], 'consolidated': <Map<String, dynamic>>[]};
   }
 
+  Future<String> getAttendanceExportUrl({
+    required String format,
+    String? startDate,
+    String? endDate,
+    String? technicianId,
+    String? periodLabel,
+  }) async {
+    final base = await _client.getBaseUrl();
+    final token = await _client.getAccessToken();
+    final qp = <String, String>{
+      'format': format,
+      if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
+      if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,
+      if (technicianId != null && technicianId.isNotEmpty) 'technicianId': technicianId,
+      if (periodLabel != null && periodLabel.isNotEmpty) 'periodLabel': periodLabel,
+      if (token != null && token.isNotEmpty) 'token': token,
+    };
+    final uri = Uri.parse('$base/attendance/report').replace(queryParameters: qp);
+    return resolveExternalUrl(uri.toString());
+  }
+
   // --- Clients 360 & Management ---
   Future<List<Map<String, dynamic>>> getClients({String? search, int page = 1, int limit = 20}) async {
     final res = await _client.dio.get('/clients', queryParameters: {
@@ -654,8 +675,17 @@ class ApiRepository {
   }
 
   // --- Individual Technician Detailed Reports ---
-  Future<Map<String, dynamic>> getTechnicianReport(String techId) async {
-    final res = await _client.dio.get('/technicians/$techId/report');
+  Future<Map<String, dynamic>> getTechnicianReport(
+    String techId, {
+    String? startDate,
+    String? endDate,
+    String? periodLabel,
+  }) async {
+    final res = await _client.dio.get('/technicians/$techId/report', queryParameters: {
+      if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
+      if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,
+      if (periodLabel != null && periodLabel.isNotEmpty) 'periodLabel': periodLabel,
+    });
     return res.data['data'] ?? {};
   }
 
@@ -667,13 +697,24 @@ class ApiRepository {
         .replaceFirst('://localhost', '://${AppConstants.lanHost}');
   }
 
-  Future<String> getTechnicianReportPdfUrl(String techId) async {
+  Future<String> getTechnicianReportPdfUrl(
+    String techId, {
+    String? startDate,
+    String? endDate,
+    String? periodLabel,
+  }) async {
     final base = await _client.getBaseUrl();
     final token = await _client.getAccessToken();
-    final url = (token != null && token.isNotEmpty)
-        ? '$base/technicians/$techId/report/pdf?token=$token'
-        : '$base/technicians/$techId/report/pdf';
-    return resolveExternalUrl(url);
+    final qp = <String, String>{
+      if (startDate != null && startDate.isNotEmpty) 'startDate': startDate,
+      if (endDate != null && endDate.isNotEmpty) 'endDate': endDate,
+      if (periodLabel != null && periodLabel.isNotEmpty) 'periodLabel': periodLabel,
+      if (token != null && token.isNotEmpty) 'token': token,
+    };
+    final uri = Uri.parse('$base/technicians/$techId/report/pdf').replace(
+      queryParameters: qp.isEmpty ? null : qp,
+    );
+    return resolveExternalUrl(uri.toString());
   }
 
   Future<String> getInvoicePdfUrl(String invoiceId) async {

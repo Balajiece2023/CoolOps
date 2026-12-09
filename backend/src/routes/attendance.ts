@@ -9,6 +9,11 @@ import {
   getIstDateBucket,
   getIstDayUtcBounds
 } from '../services/attendanceAutoCloseService';
+import {
+  buildAttendanceCsv,
+  buildTechnicianTotals,
+  generateAttendancePdfReport
+} from '../services/attendanceReportExportService';
 
 export const attendanceRouter = Router();
 
@@ -390,7 +395,7 @@ attendanceRouter.get('/today', async (req: Request, res: Response) => {
 
 // 4. Timesheet & Attendance Report with Consolidated Hours (Admin, Booking Staff & Technicians for their own timesheet)
 attendanceRouter.get('/report', authorize(Role.ADMIN, Role.BOOKING_STAFF, Role.TECHNICIAN), async (req: Request, res: Response) => {
-  const { startDate, endDate, format } = req.query;
+  const { startDate, endDate, format, periodLabel } = req.query;
   let technicianId = req.query.technicianId as string | undefined;
 
   // Technicians can only view their own attendance logs
@@ -414,13 +419,17 @@ attendanceRouter.get('/report', authorize(Role.ADMIN, Role.BOOKING_STAFF, Role.T
     whereClause.date = {};
     if (startDate) {
       const start = new Date(String(startDate));
-      start.setUTCHours(0, 0, 0, 0);
-      whereClause.date.gte = start;
+      if (!isNaN(start.getTime())) {
+        start.setUTCHours(0, 0, 0, 0);
+        whereClause.date.gte = start;
+      }
     }
     if (endDate) {
       const end = new Date(String(endDate));
-      end.setUTCHours(23, 59, 59, 999);
-      whereClause.date.lte = end;
+      if (!isNaN(end.getTime())) {
+        end.setUTCHours(23, 59, 59, 999);
+        whereClause.date.lte = end;
+      }
     }
   }
 
@@ -523,28 +532,46 @@ attendanceRouter.get('/report', authorize(Role.ADMIN, Role.BOOKING_STAFF, Role.T
     };
   });
 
+  const technicianTotals = buildTechnicianTotals(consolidatedList);
+
   const totalLoggedMinutes = consolidatedList.reduce((acc, c) => acc + c.totalMinutes, 0);
   const totalTechniciansActive = consolidatedList.filter((c) => c.activeSession !== null).length;
   const totalCompletedSessions = logs.filter((l) => l.clockOutAt !== null).length;
 
-  // If CSV export requested:
+  const startStr = startDate ? String(startDate).slice(0, 10) : undefined;
+  const endStr = endDate ? String(endDate).slice(0, 10) : undefined;
+  const rangeSlug = startStr && endStr ? `${startStr}_to_${endStr}` : (startStr || 'all');
+  let selectedTechName: string | undefined;
+  if (technicianId) {
+    selectedTechName = technicianTotals[0]?.technicianName || logs[0]?.technician?.user?.name;
+  }
+
+  const exportMeta = {
+    startDate: startStr,
+    endDate: endStr,
+    periodLabel: periodLabel ? String(periodLabel) : undefined,
+    technicianName: selectedTechName
+  };
+
   if (format === 'csv') {
-    res.setHeader('Content-Type', 'text/csv');
-    res.setHeader('Content-Disposition', 'attachment; filename="technician_attendance_timesheet.csv"');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="attendance_${rangeSlug}.csv"`);
+    return res.send(buildAttendanceCsv(logs, technicianTotals, exportMeta));
+  }
 
-    const headers = ['Date', 'Technician Name', 'Phone', 'Clock In', 'Clock Out', 'Duration (Hours)', 'Notes'];
-    const rows = logs.map((l) => [
-      l.date.toISOString().slice(0, 10),
-      `"${l.technician.user.name}"`,
-      l.technician.user.phone || '',
-      l.clockInAt.toISOString(),
-      l.clockOutAt ? l.clockOutAt.toISOString() : 'Active Session',
-      l.totalMinutes ? (l.totalMinutes / 60).toFixed(2) : '0',
-      `"${l.notes || ''}"`
-    ]);
-
-    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    return res.send(csvContent);
+  if (format === 'pdf') {
+    return generateAttendancePdfReport({
+      res,
+      logs,
+      technicianTotals,
+      summary: {
+        totalLoggedMinutes,
+        totalTechniciansActive,
+        totalCompletedSessions
+      },
+      metadata: exportMeta,
+      filename: `attendance_report_${rangeSlug}.pdf`
+    });
   }
 
   return res.json({
@@ -552,10 +579,12 @@ attendanceRouter.get('/report', authorize(Role.ADMIN, Role.BOOKING_STAFF, Role.T
     data: {
       logs,
       consolidated: consolidatedList,
+      technicianTotals,
       summary: {
         totalLoggedMinutes,
         totalTechniciansActive,
-        totalCompletedSessions
+        totalCompletedSessions,
+        totalTechniciansCount: technicianTotals.length
       }
     }
   });

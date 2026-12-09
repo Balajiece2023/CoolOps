@@ -11,6 +11,8 @@ import '../../core/network/api_client.dart';
 import '../providers/app_providers.dart';
 import 'technician_live_tracking_screen.dart';
 
+enum AttendanceFilterPeriod { day, month, quarter, halfYear, year }
+
 class TechniciansAttendanceView extends ConsumerStatefulWidget {
   const TechniciansAttendanceView({super.key});
 
@@ -23,17 +25,140 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
   List<Map<String, dynamic>> _technicians = [];
   List<Map<String, dynamic>> _attendanceLogs = [];
   List<Map<String, dynamic>> _consolidatedAttendance = [];
+  List<Map<String, dynamic>> _technicianTotals = [];
   Map<String, dynamic>? _attendanceSummary;
   List<Map<String, dynamic>> _liveLocations = [];
   bool _isLoading = true;
   String? _errorMessage;
   DateTime _selectedTimesheetDate = DateTime.now();
+  AttendanceFilterPeriod _selectedPeriod = AttendanceFilterPeriod.day;
+  String? _selectedFilterTechId;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 3, vsync: this);
     _loadData();
+  }
+
+  ({DateTime start, DateTime end, String label, String shortTitle}) _computePeriodBounds() {
+    final anchor = _selectedTimesheetDate;
+    final y = anchor.year;
+    final m = anchor.month;
+
+    switch (_selectedPeriod) {
+      case AttendanceFilterPeriod.day:
+        final d = DateTime(y, m, anchor.day);
+        return (
+          start: d,
+          end: d,
+          label: 'Day (${DateFormat('dd MMM yyyy').format(d)})',
+          shortTitle: DateFormat('EEE, dd MMM yyyy').format(d),
+        );
+      case AttendanceFilterPeriod.month:
+        final start = DateTime(y, m, 1);
+        final end = DateTime(y, m + 1, 0);
+        return (
+          start: start,
+          end: end,
+          label: '1 Month (${DateFormat('MMM yyyy').format(start)})',
+          shortTitle: DateFormat('MMMM yyyy').format(start),
+        );
+      case AttendanceFilterPeriod.quarter:
+        final q = ((m - 1) ~/ 3) + 1;
+        final startMonth = (q - 1) * 3 + 1;
+        final start = DateTime(y, startMonth, 1);
+        final end = DateTime(y, startMonth + 3, 0);
+        return (
+          start: start,
+          end: end,
+          label: '1 Quarter (Q$q $y)',
+          shortTitle: 'Q$q $y (${DateFormat('MMM').format(start)} – ${DateFormat('MMM').format(end)})',
+        );
+      case AttendanceFilterPeriod.halfYear:
+        final isH1 = m <= 6;
+        final startMonth = isH1 ? 1 : 7;
+        final start = DateTime(y, startMonth, 1);
+        final end = DateTime(y, startMonth + 6, 0);
+        final hTag = isH1 ? 'H1 (Jan–Jun)' : 'H2 (Jul–Dec)';
+        return (
+          start: start,
+          end: end,
+          label: '6 Months ($hTag $y)',
+          shortTitle: '$hTag $y',
+        );
+      case AttendanceFilterPeriod.year:
+        final start = DateTime(y, 1, 1);
+        final end = DateTime(y, 12, 31);
+        return (
+          start: start,
+          end: end,
+          label: '1 Year ($y)',
+          shortTitle: 'Full Year $y (Jan – Dec)',
+        );
+    }
+  }
+
+  List<Map<String, dynamic>> _buildTechnicianTotalsFallback(List<Map<String, dynamic>> consolidated) {
+    final Map<String, Map<String, dynamic>> acc = {};
+    final Map<String, Set<String>> daysSet = {};
+
+    for (final c in consolidated) {
+      final techId = (c['technicianId'] ?? '').toString();
+      if (techId.isEmpty) continue;
+
+      if (!acc.containsKey(techId)) {
+        acc[techId] = {
+          'technicianId': techId,
+          'technicianName': c['technicianName'] ?? c['user']?['name'] ?? 'Technician',
+          'user': c['user'] ?? {'name': c['technicianName'] ?? 'Technician', 'phone': c['phone'] ?? ''},
+          'phone': c['phone'] ?? c['user']?['phone'] ?? '',
+          'daysPresentCount': 0,
+          'totalSessionsCount': 0,
+          'totalMinutes': 0,
+          'totalFormatted': '0h 0m',
+          'avgMinutesPerDay': 0,
+          'avgFormatted': '0h 0m',
+          'activeSession': null,
+          'isPendingClockOut': false,
+          'sessions': <Map<String, dynamic>>[],
+        };
+        daysSet[techId] = <String>{};
+      }
+
+      final entry = acc[techId]!;
+      final dateStr = (c['date'] ?? '').toString();
+      if (dateStr.isNotEmpty) daysSet[techId]!.add(dateStr);
+
+      entry['totalMinutes'] = (entry['totalMinutes'] as int) + ((c['totalMinutes'] as num?)?.toInt() ?? 0);
+      entry['totalSessionsCount'] = (entry['totalSessionsCount'] as int) + ((c['sessionsCount'] as num?)?.toInt() ?? 0);
+      if (c['activeSession'] != null && entry['activeSession'] == null) {
+        entry['activeSession'] = c['activeSession'];
+      }
+      if (c['isPendingClockOut'] == true) {
+        entry['isPendingClockOut'] = true;
+      }
+
+      final List rawSessions = (c['sessions'] as List?) ?? [];
+      final List<Map<String, dynamic>> targetSessions = entry['sessions'] as List<Map<String, dynamic>>;
+      for (final s in rawSessions) {
+        final copy = Map<String, dynamic>.from(s as Map);
+        copy['date'] = dateStr;
+        targetSessions.add(copy);
+      }
+    }
+
+    return acc.values.map((e) {
+      final techId = e['technicianId'] as String;
+      final days = daysSet[techId]?.length ?? 0;
+      final totalMins = e['totalMinutes'] as int;
+      final avgMins = days > 0 ? (totalMins / days).round() : 0;
+      e['daysPresentCount'] = days;
+      e['totalFormatted'] = '${totalMins ~/ 60}h ${totalMins % 60}m';
+      e['avgMinutesPerDay'] = avgMins;
+      e['avgFormatted'] = '${avgMins ~/ 60}h ${avgMins % 60}m';
+      return e;
+    }).toList();
   }
 
   Future<void> _loadData() async {
@@ -45,18 +170,29 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
     try {
       final repo = ref.read(apiRepositoryProvider);
       final techs = await repo.getAllTechnicians();
-      final dateStr = DateFormat('yyyy-MM-dd').format(_selectedTimesheetDate);
-      final report = await repo.getAttendanceReport(startDate: dateStr, endDate: dateStr);
+      final bounds = _computePeriodBounds();
+      final startStr = DateFormat('yyyy-MM-dd').format(bounds.start);
+      final endStr = DateFormat('yyyy-MM-dd').format(bounds.end);
+      final report = await repo.getAttendanceReport(
+        startDate: startStr,
+        endDate: endStr,
+        technicianId: _selectedFilterTechId,
+      );
       final locations = await repo.getLiveTechnicianLocations();
 
       final logs = (report['logs'] as List?)?.map((e) => e as Map<String, dynamic>).toList() ?? [];
       final consolidated = (report['consolidated'] as List?)?.map((e) => e as Map<String, dynamic>).toList() ?? [];
+      final rawTotals = report['technicianTotals'] as List?;
+      final totals = rawTotals != null
+          ? rawTotals.map((e) => e as Map<String, dynamic>).toList()
+          : _buildTechnicianTotalsFallback(consolidated);
       final summary = report['summary'] as Map<String, dynamic>?;
 
       setState(() {
         _technicians = techs;
         _attendanceLogs = logs;
         _consolidatedAttendance = consolidated;
+        _technicianTotals = totals;
         _attendanceSummary = summary;
         _liveLocations = locations;
         _isLoading = false;
@@ -69,24 +205,35 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
     }
   }
 
-  Future<void> _loadAttendanceForDate(DateTime date) async {
+  Future<void> _loadAttendanceForCurrentFilter() async {
     setState(() {
-      _selectedTimesheetDate = date;
       _isLoading = true;
+      _errorMessage = null;
     });
 
     try {
       final repo = ref.read(apiRepositoryProvider);
-      final dateStr = DateFormat('yyyy-MM-dd').format(date);
-      final report = await repo.getAttendanceReport(startDate: dateStr, endDate: dateStr);
+      final bounds = _computePeriodBounds();
+      final startStr = DateFormat('yyyy-MM-dd').format(bounds.start);
+      final endStr = DateFormat('yyyy-MM-dd').format(bounds.end);
+      final report = await repo.getAttendanceReport(
+        startDate: startStr,
+        endDate: endStr,
+        technicianId: _selectedFilterTechId,
+      );
 
       final logs = (report['logs'] as List?)?.map((e) => e as Map<String, dynamic>).toList() ?? [];
       final consolidated = (report['consolidated'] as List?)?.map((e) => e as Map<String, dynamic>).toList() ?? [];
+      final rawTotals = report['technicianTotals'] as List?;
+      final totals = rawTotals != null
+          ? rawTotals.map((e) => e as Map<String, dynamic>).toList()
+          : _buildTechnicianTotalsFallback(consolidated);
       final summary = report['summary'] as Map<String, dynamic>?;
 
       setState(() {
         _attendanceLogs = logs;
         _consolidatedAttendance = consolidated;
+        _technicianTotals = totals;
         _attendanceSummary = summary;
         _isLoading = false;
       });
@@ -95,6 +242,66 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
         _errorMessage = e.toString();
         _isLoading = false;
       });
+    }
+  }
+
+  void _stepPeriod(int delta) {
+    final anchor = _selectedTimesheetDate;
+    DateTime next;
+    switch (_selectedPeriod) {
+      case AttendanceFilterPeriod.day:
+        next = anchor.add(Duration(days: delta));
+        break;
+      case AttendanceFilterPeriod.month:
+        next = DateTime(anchor.year, anchor.month + delta, 1);
+        break;
+      case AttendanceFilterPeriod.quarter:
+        next = DateTime(anchor.year, anchor.month + (delta * 3), 1);
+        break;
+      case AttendanceFilterPeriod.halfYear:
+        next = DateTime(anchor.year, anchor.month + (delta * 6), 1);
+        break;
+      case AttendanceFilterPeriod.year:
+        next = DateTime(anchor.year + delta, 1, 1);
+        break;
+    }
+    setState(() {
+      _selectedTimesheetDate = next;
+    });
+    _loadAttendanceForCurrentFilter();
+  }
+
+  Future<void> _exportFilteredAttendance(String format) async {
+    try {
+      final bounds = _computePeriodBounds();
+      final startStr = DateFormat('yyyy-MM-dd').format(bounds.start);
+      final endStr = DateFormat('yyyy-MM-dd').format(bounds.end);
+      final exportUrl = await ref.read(apiRepositoryProvider).getAttendanceExportUrl(
+            format: format,
+            startDate: startStr,
+            endDate: endStr,
+            technicianId: _selectedFilterTechId,
+            periodLabel: bounds.label,
+          );
+      final uri = Uri.parse(exportUrl);
+      final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!launched) {
+        await Clipboard.setData(ClipboardData(text: exportUrl));
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Download link copied to clipboard:\n$exportUrl'),
+              backgroundColor: AppTheme.accentEmerald,
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Export failed: $e'), backgroundColor: Colors.red),
+        );
+      }
     }
   }
 
@@ -598,11 +805,6 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                         );
                     if (ctx.mounted) Navigator.pop(ctx);
                     await _loadData();
-                    final dateStr = DateFormat('yyyy-MM-dd').format(_selectedTimesheetDate);
-                    final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
-                    if (dateStr != todayStr) {
-                      await _loadAttendanceForDate(_selectedTimesheetDate);
-                    }
                     if (mounted) {
                       final msg = res['message'] ?? 'Technician clocked out successfully!';
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -632,88 +834,187 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
     );
   }
 
-  void _showTechnicianReportModal(Map<String, dynamic> tech) {
+  void _showTechnicianReportModal(
+    Map<String, dynamic> tech, {
+    String? initialStartDate,
+    String? initialEndDate,
+    String? initialPeriodLabel,
+  }) {
     final user = tech['user'] ?? {};
-    final techId = tech['id'] as String;
+    final techId = (tech['id'] ?? tech['technicianId'] ?? '').toString();
+
+    String? filterStart = initialStartDate;
+    String? filterEnd = initialEndDate;
+    String filterLabel = initialPeriodLabel ?? 'All History';
+    String selectedChip = initialStartDate != null ? 'CUSTOM' : 'ALL';
+
+    Future<Map<String, dynamic>> reportFuture = ref.read(apiRepositoryProvider).getTechnicianReport(
+          techId,
+          startDate: filterStart,
+          endDate: filterEnd,
+          periodLabel: filterLabel,
+        );
 
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => FutureBuilder<Map<String, dynamic>>(
-        future: ref.read(apiRepositoryProvider).getTechnicianReport(techId),
-        builder: (ctx, snapshot) {
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) {
           final isDark = Theme.of(context).brightness == Brightness.dark;
 
-          return Container(
-            height: MediaQuery.of(ctx).size.height * 0.88,
-            decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF1E293B) : Colors.white,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            ),
-            child: Column(
-              children: [
-                // Drag handle & Header
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-                  child: Column(
-                    children: [
-                      Container(
-                        width: 40,
-                        height: 4,
-                        decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2)),
-                      ),
-                      const SizedBox(height: 14),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          void applyModalFilter(String key, int? monthsBack, String label) {
+            final now = DateTime.now();
+            String? s;
+            String? e;
+            if (key == '1M') {
+              s = DateFormat('yyyy-MM-dd').format(DateTime(now.year, now.month, 1));
+              e = DateFormat('yyyy-MM-dd').format(DateTime(now.year, now.month + 1, 0));
+            } else if (key == 'Q') {
+              final q = ((now.month - 1) ~/ 3) + 1;
+              final sm = (q - 1) * 3 + 1;
+              s = DateFormat('yyyy-MM-dd').format(DateTime(now.year, sm, 1));
+              e = DateFormat('yyyy-MM-dd').format(DateTime(now.year, sm + 3, 0));
+            } else if (key == '6M') {
+              final sm = now.month <= 6 ? 1 : 7;
+              s = DateFormat('yyyy-MM-dd').format(DateTime(now.year, sm, 1));
+              e = DateFormat('yyyy-MM-dd').format(DateTime(now.year, sm + 6, 0));
+            } else if (key == '1Y') {
+              s = '${now.year}-01-01';
+              e = '${now.year}-12-31';
+            }
+
+            setModalState(() {
+              selectedChip = key;
+              filterStart = s;
+              filterEnd = e;
+              filterLabel = label;
+              reportFuture = ref.read(apiRepositoryProvider).getTechnicianReport(
+                    techId,
+                    startDate: s,
+                    endDate: e,
+                    periodLabel: label,
+                  );
+            });
+          }
+
+          return FutureBuilder<Map<String, dynamic>>(
+            future: reportFuture,
+            builder: (ctx, snapshot) {
+              return Container(
+                height: MediaQuery.of(ctx).size.height * 0.90,
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                  borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                child: Column(
+                  children: [
+                    // Drag handle & Header
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+                      child: Column(
                         children: [
+                          Container(
+                            width: 40,
+                            height: 4,
+                            decoration: BoxDecoration(color: Colors.grey.shade300, borderRadius: BorderRadius.circular(2)),
+                          ),
+                          const SizedBox(height: 12),
                           Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              CircleAvatar(
-                                radius: 22,
-                                backgroundColor: AppTheme.primaryBlue.withOpacity(0.12),
-                                child: const Icon(Icons.assessment_outlined, color: AppTheme.primaryBlue, size: 22),
+                              Expanded(
+                                child: Row(
+                                  children: [
+                                    CircleAvatar(
+                                      radius: 22,
+                                      backgroundColor: AppTheme.primaryBlue.withOpacity(0.12),
+                                      child: const Icon(Icons.assessment_outlined, color: AppTheme.primaryBlue, size: 22),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            user['name'] ?? tech['technicianName'] ?? 'Technician',
+                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          Text(
+                                            '${user['phone'] ?? tech['phone'] ?? ''} • $filterLabel',
+                                            style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                              const SizedBox(width: 12),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    user['name'] ?? 'Technician',
-                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                                  ),
-                                  Text(
-                                    '${user['phone'] ?? ''} • Individual Performance Report',
-                                    style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
-                                  ),
-                                ],
-                              ),
+                              IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
                             ],
                           ),
-                          IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(ctx)),
+                          const SizedBox(height: 10),
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final opt in [
+                                  ('ALL', null, 'All History'),
+                                  ('1M', 1, '1 Month'),
+                                  ('Q', 3, '1 Quarter'),
+                                  ('6M', 6, '6 Months'),
+                                  ('1Y', 12, '1 Year'),
+                                ])
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: ChoiceChip(
+                                      label: Text(opt.$3, style: const TextStyle(fontSize: 11)),
+                                      selected: selectedChip == opt.$1,
+                                      visualDensity: VisualDensity.compact,
+                                      selectedColor: AppTheme.primaryBlue.withValues(alpha: 0.16),
+                                      onSelected: (_) => applyModalFilter(opt.$1, opt.$2, opt.$3),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
                         ],
                       ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
+                    ),
+                    const Divider(height: 1),
 
-                Expanded(
-                  child: snapshot.connectionState == ConnectionState.waiting
-                      ? const Center(child: CircularProgressIndicator())
-                      : snapshot.hasError
-                          ? Center(child: Text('Error loading report: ${snapshot.error}', style: const TextStyle(color: Colors.red)))
-                          : _buildReportDetails(snapshot.data!, techId),
+                    Expanded(
+                      child: snapshot.connectionState == ConnectionState.waiting
+                          ? const Center(child: CircularProgressIndicator())
+                          : snapshot.hasError
+                              ? Center(child: Text('Error loading report: ${snapshot.error}', style: const TextStyle(color: Colors.red)))
+                              : _buildReportDetails(
+                                  snapshot.data!,
+                                  techId,
+                                  startDate: filterStart,
+                                  endDate: filterEnd,
+                                  periodLabel: filterLabel,
+                                ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              );
+            },
           );
         },
       ),
     );
   }
 
-  Widget _buildReportDetails(Map<String, dynamic> data, String techId) {
+  Widget _buildReportDetails(
+    Map<String, dynamic> data,
+    String techId, {
+    String? startDate,
+    String? endDate,
+    String? periodLabel,
+  }) {
     final metrics = (data['metrics'] as Map<String, dynamic>?) ?? {};
     final timesheets = (data['timesheetSummary']?['sessions'] as List?) ??
         (data['attendances'] as List?) ??
@@ -794,10 +1095,10 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(color: const Color(0xFFF8FAFC), borderRadius: BorderRadius.circular(12)),
-                  child: const Text('No clock-in shift intervals recorded yet.', style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+                  child: const Text('No clock-in shift intervals recorded for this period.', style: TextStyle(fontSize: 12, color: Color(0xFF64748B))),
                 )
               else
-                ...timesheets.take(5).map((s) {
+                ...timesheets.map((s) {
                   final inTime = _formatIsoTime(s['clockInAt']);
                   final outTime = _formatIsoTime(s['clockOutAt']);
                   final date = _formatIsoDate(s['date'] ?? s['clockInAt']);
@@ -918,7 +1219,12 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                   label: const Text('Download Detailed PDF Report', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
                   onPressed: () async {
                     try {
-                      final pdfUrl = await ref.read(apiRepositoryProvider).getTechnicianReportPdfUrl(techId);
+                      final pdfUrl = await ref.read(apiRepositoryProvider).getTechnicianReportPdfUrl(
+                            techId,
+                            startDate: startDate,
+                            endDate: endDate,
+                            periodLabel: periodLabel,
+                          );
                       final uri = Uri.parse(pdfUrl);
                       final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
                       if (!launched) {
@@ -1482,11 +1788,78 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
     );
   }
 
+  Widget _buildShiftIntervalTile(Map<String, dynamic> s, {required bool isPendingClockOut, bool showDate = false}) {
+    final inTime = _formatIsoTime(s['clockInAt']);
+    final bool isItemPending = s['clockOutAt'] == null && (s['isPendingClockOut'] == true || isPendingClockOut);
+    final outTime = isItemPending ? 'Pending Clock-Out' : _formatIsoTime(s['clockOutAt']);
+    final mins = (s['totalMinutes'] ?? s['durationMinutes']) as num? ?? 0;
+    final shiftDur = s['clockOutAt'] == null
+        ? (isItemPending ? 'Pending Clock-Out' : 'In Progress')
+        : '${(mins / 60).floor()}h ${mins.toInt() % 60}m';
+    final lat = s['clockInLatitude'] as num?;
+    final lng = s['clockInLongitude'] as num?;
+    final bool isAuto8Pm = (s['notes'] ?? '').toString().contains('Auto clocked out at 8:00 PM');
+    final dateTag = showDate ? _formatIsoDate(s['date'] ?? s['clockInAt']) : '';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (showDate && dateTag.isNotEmpty) ...[
+            Text(dateTag, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF475569))),
+            const SizedBox(height: 3),
+          ],
+          Row(
+            children: [
+              const Icon(Icons.login, size: 14, color: Color(0xFF16A34A)),
+              const SizedBox(width: 4),
+              Text('In: $inTime', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500)),
+              const SizedBox(width: 10),
+              const Icon(Icons.logout, size: 14, color: Color(0xFFDC2626)),
+              const SizedBox(width: 4),
+              Text('Out: $outTime', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500)),
+              if (isAuto8Pm) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEFF6FF),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: AppTheme.primaryBlue.withValues(alpha: 0.3)),
+                  ),
+                  child: const Text('Auto 8 PM', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
+                ),
+              ],
+              const Spacer(),
+              Text(shiftDur, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+              if (lat != null && lng != null) ...[
+                const SizedBox(width: 4),
+                const Icon(Icons.location_on, size: 12, color: AppTheme.primaryBlue),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildAttendanceList() {
     final now = DateTime.now();
-    final isToday = _selectedTimesheetDate.year == now.year &&
+    final isToday = _selectedPeriod == AttendanceFilterPeriod.day &&
+        _selectedTimesheetDate.year == now.year &&
         _selectedTimesheetDate.month == now.month &&
         _selectedTimesheetDate.day == now.day;
+
+    final bounds = _computePeriodBounds();
+    final startStr = DateFormat('yyyy-MM-dd').format(bounds.start);
+    final endStr = DateFormat('yyyy-MM-dd').format(bounds.end);
 
     final summary = _attendanceSummary ?? {};
     final totalMins = summary['totalLoggedMinutes'] as int? ?? 0;
@@ -1497,67 +1870,193 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        // Date Selector Bar
+        // Period Filter Chips (Day / 1 Month / Quarter / 6 Months / 1 Year)
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (final opt in [
+                (AttendanceFilterPeriod.day, 'Day'),
+                (AttendanceFilterPeriod.month, '1 Month'),
+                (AttendanceFilterPeriod.quarter, 'Quarter'),
+                (AttendanceFilterPeriod.halfYear, '6 Months'),
+                (AttendanceFilterPeriod.year, '1 Year'),
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(right: 8, bottom: 10),
+                  child: ChoiceChip(
+                    label: Text(
+                      opt.$2,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: _selectedPeriod == opt.$1 ? AppTheme.primaryBlue : const Color(0xFF475569),
+                      ),
+                    ),
+                    selected: _selectedPeriod == opt.$1,
+                    selectedColor: AppTheme.primaryBlue.withValues(alpha: 0.14),
+                    side: BorderSide(
+                      color: _selectedPeriod == opt.$1 ? AppTheme.primaryBlue : const Color(0xFFE2E8F0),
+                    ),
+                    onSelected: (selected) {
+                      if (selected && _selectedPeriod != opt.$1) {
+                        setState(() {
+                          _selectedPeriod = opt.$1;
+                        });
+                        _loadAttendanceForCurrentFilter();
+                      }
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+
+        // Period Navigation Bar + Technician Filter + Download Actions
         Card(
           margin: const EdgeInsets.only(bottom: 14),
           elevation: 1,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 12),
+            child: Column(
               children: [
-                IconButton(
-                  icon: const Icon(Icons.chevron_left),
-                  tooltip: 'Previous Day',
-                  onPressed: () {
-                    final prev = _selectedTimesheetDate.subtract(const Duration(days: 1));
-                    _loadAttendanceForDate(prev);
-                  },
-                ),
-                InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () async {
-                    final picked = await showDatePicker(
-                      context: context,
-                      initialDate: _selectedTimesheetDate,
-                      firstDate: DateTime(2025),
-                      lastDate: DateTime.now().add(const Duration(days: 30)),
-                    );
-                    if (picked != null) {
-                      _loadAttendanceForDate(picked);
-                    }
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.calendar_month, color: AppTheme.primaryBlue, size: 18),
-                        const SizedBox(width: 8),
-                        Text(
-                          DateFormat('EEE, dd MMM yyyy').format(_selectedTimesheetDate),
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                        ),
-                        if (isToday) ...[
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                            decoration: BoxDecoration(color: const Color(0xFFDCFCE7), borderRadius: BorderRadius.circular(4)),
-                            child: const Text('Today', style: TextStyle(color: Color(0xFF166534), fontSize: 10, fontWeight: FontWeight.bold)),
-                          ),
-                        ],
-                      ],
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.chevron_left),
+                      tooltip: 'Previous Period',
+                      onPressed: () => _stepPeriod(-1),
                     ),
-                  ),
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: _selectedPeriod == AttendanceFilterPeriod.day
+                            ? () async {
+                                final picked = await showDatePicker(
+                                  context: context,
+                                  initialDate: _selectedTimesheetDate,
+                                  firstDate: DateTime(2025),
+                                  lastDate: DateTime.now().add(const Duration(days: 30)),
+                                );
+                                if (picked != null) {
+                                  setState(() => _selectedTimesheetDate = picked);
+                                  _loadAttendanceForCurrentFilter();
+                                }
+                              }
+                            : null,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                          child: Column(
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.calendar_month, color: AppTheme.primaryBlue, size: 17),
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    child: Text(
+                                      bounds.shortTitle,
+                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  if (isToday) ...[
+                                    const SizedBox(width: 6),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(color: const Color(0xFFDCFCE7), borderRadius: BorderRadius.circular(4)),
+                                      child: const Text('Today', style: TextStyle(color: Color(0xFF166534), fontSize: 10, fontWeight: FontWeight.bold)),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              if (_selectedPeriod != AttendanceFilterPeriod.day)
+                                Text(
+                                  '$startStr  →  $endStr',
+                                  style: const TextStyle(fontSize: 10, color: Color(0xFF64748B)),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.chevron_right),
+                      tooltip: 'Next Period',
+                      onPressed: () => _stepPeriod(1),
+                    ),
+                  ],
                 ),
-                IconButton(
-                  icon: const Icon(Icons.chevron_right),
-                  tooltip: 'Next Day',
-                  onPressed: () {
-                    final next = _selectedTimesheetDate.add(const Duration(days: 1));
-                    _loadAttendanceForDate(next);
-                  },
+                const Divider(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String?>(
+                        initialValue: _selectedFilterTechId,
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          prefixIcon: const Icon(Icons.person_search_outlined, size: 18),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        items: [
+                          const DropdownMenuItem<String?>(
+                            value: null,
+                            child: Text('All Technicians', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                          ),
+                          ..._technicians.map((t) {
+                            final id = t['id']?.toString();
+                            final name = t['user']?['name'] ?? 'Technician';
+                            return DropdownMenuItem<String?>(
+                              value: id,
+                              child: Text(name, style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+                            );
+                          }),
+                        ],
+                        onChanged: (val) {
+                          setState(() => _selectedFilterTechId = val);
+                          _loadAttendanceForCurrentFilter();
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF0F172A),
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        icon: const Icon(Icons.picture_as_pdf_outlined, color: Colors.redAccent, size: 17),
+                        label: const Text('Download PDF', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                        onPressed: () => _exportFilteredAttendance('pdf'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          side: const BorderSide(color: AppTheme.primaryBlue),
+                          foregroundColor: AppTheme.primaryBlue,
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                        icon: const Icon(Icons.table_view_outlined, size: 17),
+                        label: const Text('Download CSV', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                        onPressed: () => _exportFilteredAttendance('csv'),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -1573,10 +2072,10 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                 children: [
                   Icon(Icons.access_time_rounded, size: 56, color: Colors.grey.shade400),
                   const SizedBox(height: 12),
-                  Text('No Timesheets on ${DateFormat('dd MMM yyyy').format(_selectedTimesheetDate)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                  Text('No Timesheets in ${bounds.shortTitle}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16), textAlign: TextAlign.center),
                   const SizedBox(height: 6),
                   const Text(
-                    'No clock-in shift intervals were recorded by technicians for this date. Select another date above to view past shift histories.',
+                    'No clock-in shift intervals were recorded for the selected period/technician. Change the filter above to check another period.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: Color(0xFF64748B), fontSize: 13),
                   ),
@@ -1604,7 +2103,12 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text('Field Shift Consolidation', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15)),
+                      Text(
+                        _selectedPeriod == AttendanceFilterPeriod.day
+                            ? 'Field Shift Consolidation'
+                            : '${bounds.label} Summary',
+                        style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
+                      ),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                         decoration: BoxDecoration(color: const Color(0xFF16A34A).withOpacity(0.2), borderRadius: BorderRadius.circular(6)),
@@ -1619,9 +2123,17 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text('Active on Field', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
+                            Text(
+                              _selectedPeriod == AttendanceFilterPeriod.day ? 'Active on Field' : 'Technicians',
+                              style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                            ),
                             const SizedBox(height: 2),
-                            Text('$activeTechsCount Techs', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18)),
+                            Text(
+                              _selectedPeriod == AttendanceFilterPeriod.day
+                                  ? '$activeTechsCount Techs'
+                                  : '${_technicianTotals.length} Techs',
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 18),
+                            ),
                           ],
                         ),
                       ),
@@ -1653,8 +2165,195 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
           ),
           const SizedBox(height: 16),
 
-          // List of Consolidated Technician Cards
-          if (_consolidatedAttendance.isNotEmpty)
+          // Multi-Day Consolidated Period View (1 Month / Quarter / 6 Months / 1 Year)
+          if (_selectedPeriod != AttendanceFilterPeriod.day && _technicianTotals.isNotEmpty)
+            ..._technicianTotals.map((tRec) {
+              final user = tRec['user'] ?? {};
+              final techName = user['name'] ?? tRec['technicianName'] ?? 'Technician';
+              final techPhone = user['phone'] ?? tRec['phone'] ?? '';
+              final techId = (tRec['technicianId'] ?? '').toString();
+              final daysPresent = tRec['daysPresentCount'] ?? 0;
+              final shiftsCount = tRec['totalSessionsCount'] ?? 0;
+              final totalFmt = tRec['totalFormatted'] ?? '0h 0m';
+              final avgFmt = tRec['avgFormatted'] ?? '0h 0m';
+              final activeSession = tRec['activeSession'];
+              final bool isWorkingNow = activeSession != null;
+              final bool isPendingClockOut = isWorkingNow && (tRec['isPendingClockOut'] == true || activeSession['isPendingClockOut'] == true);
+              final List sessions = (tRec['sessions'] as List?) ?? [];
+
+              final techObj = _technicians.firstWhere(
+                (t) => t['id'] == techId,
+                orElse: () => {'id': techId, 'user': {'name': techName, 'phone': techPhone}},
+              );
+              final techForDialog = Map<String, dynamic>.from(techObj);
+              techForDialog['activeSession'] = activeSession;
+
+              return Card(
+                margin: const EdgeInsets.only(bottom: 12),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          CircleAvatar(
+                            radius: 20,
+                            backgroundColor: isWorkingNow ? const Color(0xFFDCFCE7) : const Color(0xFFEFF6FF),
+                            child: Icon(
+                              isWorkingNow ? Icons.engineering : Icons.person_outline,
+                              color: isWorkingNow ? const Color(0xFF16A34A) : AppTheme.primaryBlue,
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(techName, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                                Text(techPhone, style: const TextStyle(fontSize: 12, color: Color(0xFF64748B))),
+                              ],
+                            ),
+                          ),
+                          if (isWorkingNow)
+                            InkWell(
+                              onTap: () => _showAdminClockOutDialog(techForDialog),
+                              borderRadius: BorderRadius.circular(8),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFEF2F2),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: Colors.redAccent.withValues(alpha: 0.4)),
+                                ),
+                                child: Text(
+                                  isPendingClockOut ? 'CLOSE SHIFT' : 'CLOCK OUT',
+                                  style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.redAccent),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFEFF6FF),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text('Days Worked', style: TextStyle(fontSize: 10, color: Color(0xFF64748B))),
+                                Text('$daysPresent days ($shiftsCount shifts)', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF0F172A))),
+                              ],
+                            ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                const Text('Avg / Day', style: TextStyle(fontSize: 10, color: Color(0xFF64748B))),
+                                Text(avgFmt, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Color(0xFF0F172A))),
+                              ],
+                            ),
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                const Text('Total Hours', style: TextStyle(fontSize: 10, color: Color(0xFF64748B))),
+                                Text(totalFmt, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppTheme.primaryBlue)),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Theme(
+                        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                        child: ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          childrenPadding: const EdgeInsets.only(top: 6),
+                          title: Text(
+                            'Shift History (${sessions.length} entries)',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppTheme.primaryBlue),
+                          ),
+                          children: sessions.map((s) {
+                            return _buildShiftIntervalTile(
+                              Map<String, dynamic>.from(s as Map),
+                              isPendingClockOut: isPendingClockOut,
+                              showDate: true,
+                            );
+                          }).toList(),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppTheme.primaryBlue,
+                                foregroundColor: Colors.white,
+                                elevation: 0,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                              ),
+                              icon: const Icon(Icons.assessment_outlined, size: 16),
+                              label: const Text('View Overview', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                              onPressed: () => _showTechnicianReportModal(
+                                techObj,
+                                initialStartDate: startStr,
+                                initialEndDate: endStr,
+                                initialPeriodLabel: bounds.label,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                side: const BorderSide(color: Color(0xFFCBD5E1)),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                padding: const EdgeInsets.symmetric(vertical: 10),
+                              ),
+                              icon: const Icon(Icons.picture_as_pdf_outlined, color: Colors.redAccent, size: 16),
+                              label: const Text('Download PDF', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+                              onPressed: () async {
+                                try {
+                                  final pdfUrl = await ref.read(apiRepositoryProvider).getTechnicianReportPdfUrl(
+                                        techId,
+                                        startDate: startStr,
+                                        endDate: endStr,
+                                        periodLabel: bounds.label,
+                                      );
+                                  final uri = Uri.parse(pdfUrl);
+                                  final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+                                  if (!launched) {
+                                    await Clipboard.setData(ClipboardData(text: pdfUrl));
+                                  }
+                                } catch (e) {
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text('PDF download failed: $e'), backgroundColor: Colors.red),
+                                    );
+                                  }
+                                }
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            })
+
+          // Daily View: Consolidated Technician Cards
+          else if (_consolidatedAttendance.isNotEmpty)
             ..._consolidatedAttendance.map((techRecord) {
               final user = techRecord['user'] ?? {};
               final techName = user['name'] ?? techRecord['technicianName'] ?? 'Technician';
@@ -1815,54 +2514,9 @@ class _TechniciansAttendanceViewState extends ConsumerState<TechniciansAttendanc
                         const Text('Shift Intervals & GPS Stamps (IST):', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
                         const SizedBox(height: 6),
                         ...sessions.map((s) {
-                          final inTime = _formatIsoTime(s['clockInAt']);
-                          final bool isItemPending = s['clockOutAt'] == null && (s['isPendingClockOut'] == true || isPendingClockOut);
-                          final outTime = isItemPending ? 'Pending Clock-Out' : _formatIsoTime(s['clockOutAt']);
-                          final mins = (s['totalMinutes'] ?? s['durationMinutes']) as num? ?? 0;
-                          final shiftDur = s['clockOutAt'] == null
-                              ? (isItemPending ? 'Pending Clock-Out' : 'In Progress')
-                              : '${(mins / 60).floor()}h ${mins.toInt() % 60}m';
-                          final lat = s['clockInLatitude'] as num?;
-                          final lng = s['clockInLongitude'] as num?;
-                          final bool isAuto8Pm = (s['notes'] ?? '').toString().contains('Auto clocked out at 8:00 PM');
-
-                          return Container(
-                            margin: const EdgeInsets.only(bottom: 6),
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFF8FAFC),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: const Color(0xFFE2E8F0)),
-                            ),
-                            child: Row(
-                              children: [
-                                const Icon(Icons.login, size: 14, color: Color(0xFF16A34A)),
-                                const SizedBox(width: 4),
-                                Text('In: $inTime', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500)),
-                                const SizedBox(width: 12),
-                                const Icon(Icons.logout, size: 14, color: Color(0xFFDC2626)),
-                                const SizedBox(width: 4),
-                                Text('Out: $outTime', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500)),
-                                if (isAuto8Pm) ...[
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFEFF6FF),
-                                      borderRadius: BorderRadius.circular(4),
-                                      border: Border.all(color: AppTheme.primaryBlue.withValues(alpha: 0.3)),
-                                    ),
-                                    child: const Text('Auto 8 PM', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: AppTheme.primaryBlue)),
-                                  ),
-                                ],
-                                const Spacer(),
-                                Text(shiftDur, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
-                                if (lat != null && lng != null) ...[
-                                  const SizedBox(width: 6),
-                                  const Icon(Icons.location_on, size: 12, color: AppTheme.primaryBlue),
-                                ],
-                              ],
-                            ),
+                          return _buildShiftIntervalTile(
+                            Map<String, dynamic>.from(s as Map),
+                            isPendingClockOut: isPendingClockOut,
                           );
                         }),
                       ],
