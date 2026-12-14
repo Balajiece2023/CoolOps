@@ -1,6 +1,6 @@
 class AppConstants {
-  // Production Railway backend API URL (default) & local dev fallback presets
-  static const String productionApiUrl = 'https://coolops-production.up.railway.app/api/v1';
+  // Production Vercel backend API URL (default) & local dev fallback presets
+  static const String productionApiUrl = 'https://coolops.vercel.app/api/v1';
   static const String lanHost = '10.94.143.144';
   static const String lanPort = '4000';
   static const String lanApiUrl = 'http://10.94.143.144:4000/api/v1';
