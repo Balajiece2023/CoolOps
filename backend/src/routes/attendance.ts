@@ -17,6 +17,19 @@ import {
 
 export const attendanceRouter = Router();
 
+// 0. Vercel Cron Trigger for Daily 8:00 PM IST Auto Clock-Out (runs unauthenticated or with CRON_SECRET)
+attendanceRouter.get('/cron/auto-close', async (req: Request, res: Response) => {
+  if (process.env.CRON_SECRET && req.headers.authorization !== `Bearer ${process.env.CRON_SECRET}`) {
+    return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Invalid cron secret' } });
+  }
+  const result = await autoCloseExpiredShifts();
+  return res.json({
+    success: true,
+    message: `Auto clock-out check completed (${result.closedSessionIds.length} shift(s) closed).`,
+    data: result
+  });
+});
+
 attendanceRouter.use(authenticate);
 
 // 1. Clock In (Technician) - Supports multiple shift sessions per day (including post-8PM extensions)

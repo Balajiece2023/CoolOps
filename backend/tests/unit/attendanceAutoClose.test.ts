@@ -124,4 +124,14 @@ describe('Attendance 8:00 PM IST Auto Clock-Out Service', () => {
       data: { isOnline: false, isAvailable: false }
     });
   });
+
+  it('GET /api/v1/attendance/cron/auto-close executes autoCloseExpiredShifts safely', async () => {
+    jest.spyOn(prisma.technicianAttendance, 'findMany').mockResolvedValue([]);
+
+    const res = await request(app).get('/api/v1/attendance/cron/auto-close');
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.closedSessionIds).toEqual([]);
+  });
 });

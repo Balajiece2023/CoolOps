@@ -1,9 +1,6 @@
-import app from '../src/app';
+/// <reference path="../src/types/express.d.ts" />
+import { app } from '../src/app';
 
-// @ts-ignore
-module.exports = app;
-// @ts-ignore
-module.exports.default = app;
-
-export default app;
-
+export default function handler(req: any, res: any) {
+  return app(req, res);
+}

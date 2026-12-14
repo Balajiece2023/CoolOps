@@ -1,9 +1,17 @@
 {
   "version": 2,
+  "installCommand": "npm install",
+  "buildCommand": "npm run build",
   "rewrites": [
     {
       "source": "/(.*)",
-      "destination": "/src/app"
+      "destination": "/api/index"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/v1/attendance/cron/auto-close",
+      "schedule": "30 14 * * *"
     }
   ]
 }
